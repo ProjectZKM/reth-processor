@@ -18,7 +18,7 @@ bincode = "1.3.3"
 guest-executor = { path = "../../crates/executor/guest" }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", branch = "perf/shamir-msm" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0" }
 # zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
 
 # 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips
@@ -53,8 +53,8 @@ p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", package = "alloy-primitives", branch = "patch-alloy-primitives-1.4.1-hasher" }
 
 # The guest's zkvm crates come from the canonical Ziren checkout next to this
-# repo, the same way the GPU prover consumes it; check it out at the Ziren
-# branch the dependencies above name.  Every zkm-zkvm / zkm-lib in the graph
+# repo, the same way the GPU prover consumes it; check out Ziren main, the
+# version the lock file is resolved against.  Every zkm-zkvm / zkm-lib in the graph
 # (the precompile patches declare their own, unbranched, and cargo cannot
 # redirect a git source to another branch of the same URL) resolves to this
 # one source, so there is exactly one global allocator and the word-wise
