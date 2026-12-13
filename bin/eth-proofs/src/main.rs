@@ -25,6 +25,7 @@ mod latest;
 mod state;
 
 mod eth_proofs;
+mod fleet_report;
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
@@ -455,7 +456,10 @@ async fn main() -> eyre::Result<()> {
                         );
                     }
                 }
+                let proving_start = std::time::Instant::now();
                 if let Err(err) = executor.prove_prepared(client_input).await {
+                    let ziren = zkm_sdk::ZKM_CIRCUIT_VERSION;
+                    fleet_report::write(number, ziren, 0, proving_start.elapsed(), false);
                     report_error(&alerting_client, number, err).await;
                     // The replica lifecycle recovers failed GPU servers; input stays durable.
                     if state.is_some() {
