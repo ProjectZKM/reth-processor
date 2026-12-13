@@ -1,5 +1,15 @@
-use zkm_build::build_program;
+use zkm_build::{build_program_with_args, BuildArgs};
+
+/// Codegen options for the MIPS guest, the same as the eth-proofs build.
+const GUEST_CODEGEN: [&str; 3] = [
+    "llvm-args=-disable-mips-df-forward-search=false",
+    "llvm-args=-disable-mips-df-succbb-search=false",
+    "llvm-args=-inline-threshold=600",
+];
 
 fn main() {
-    build_program("../guest");
+    build_program_with_args(
+        "../guest",
+        BuildArgs { rustflags: GUEST_CODEGEN.map(String::from).to_vec(), ..Default::default() },
+    );
 }
