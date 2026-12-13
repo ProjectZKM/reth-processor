@@ -168,7 +168,7 @@ dependencies = [
  "either",
  "serde",
  "serde_with",
- "sha2",
+ "sha2 0.10.9",
  "thiserror 2.0.17",
 ]
 
@@ -340,7 +340,7 @@ dependencies = [
  "serde",
  "sha3",
  "tiny-keccak",
- "zkm-zkvm 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "zkm-zkvm",
 ]
 
 [[package]]
@@ -373,7 +373,7 @@ dependencies = [
  "either",
  "futures",
  "futures-utils-wasm",
- "lru 0.13.0",
+ "lru",
  "parking_lot 0.12.5",
  "pin-project",
  "reqwest 0.12.25",
@@ -518,7 +518,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-serde",
  "alloy-sol-types",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -1434,6 +1434,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-buffer"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1468,7 +1477,7 @@ dependencies = [
  "pairing 0.23.0",
  "rand_core 0.6.4",
  "subtle",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
@@ -1647,6 +1656,17 @@ name = "cfg_aliases"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
+
+[[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "chrono"
@@ -1930,6 +1950,15 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array 0.14.7",
  "typenum",
+]
+
+[[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
 ]
 
 [[package]]
@@ -2225,10 +2254,20 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer",
+ "block-buffer 0.10.4",
  "const-oid",
- "crypto-common",
+ "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer 0.12.2",
+ "crypto-common 0.2.2",
 ]
 
 [[package]]
@@ -2329,7 +2368,7 @@ dependencies = [
  "byteorder",
  "dynasm",
  "fnv",
- "memmap2 0.5.10",
+ "memmap2",
 ]
 
 [[package]]
@@ -2464,29 +2503,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "env_filter"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bf3c259d255ca70051b30e2e95b5446cdb8949ac4cd22c0d7fd634d89f568e2"
-dependencies = [
- "log",
- "regex",
-]
-
-[[package]]
-name = "env_logger"
-version = "0.11.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c863f0904021b108aa8b2f55046443e6b1ebde8fd4a15c399893aae4fa069f"
-dependencies = [
- "anstream",
- "anstyle",
- "env_filter",
- "jiff",
- "log",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2529,7 +2545,7 @@ dependencies = [
  "reqwest-retry",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "tempfile",
  "time",
  "tokio",
@@ -2965,7 +2981,7 @@ dependencies = [
  "serde_with",
  "substrate-bn",
  "thiserror 1.0.69",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
@@ -3066,6 +3082,17 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "hashbrown"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -3239,7 +3266,7 @@ dependencies = [
  "rpc-db",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "strum 0.26.3",
  "thiserror 1.0.69",
  "tokio",
@@ -3317,6 +3344,15 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3944cf8cf766b40e2a1a333ee5e9b563f854d5fa49d6a8ca2764e97c6eddb214"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "hyper"
@@ -3727,34 +3763,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a5f13b858c8d314ee3e8f639011f7ccefe71f97f96e50151fb991f267928e2c"
-
-[[package]]
-name = "jiff"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49cce2b81f2098e7e3efc35bc2e0a6b7abec9d34128283d7a26fa8f32a6dbb35"
-dependencies = [
- "jiff-static",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
-]
-
-[[package]]
-name = "jiff-static"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "980af8b43c3ad5d8d349ace167ec8170839f753a42d233ba19e08afe1850fa69"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.111",
-]
 
 [[package]]
 name = "jobserver"
@@ -3801,9 +3822,9 @@ dependencies = [
  "hex",
  "once_cell",
  "serdect",
- "sha2",
+ "sha2 0.10.9",
  "signature",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
@@ -3834,7 +3855,7 @@ dependencies = [
  "ff 0.13.1",
  "hex",
  "serde_arrays",
- "sha2",
+ "sha2 0.10.9",
  "spin 0.9.8",
 ]
 
@@ -3940,15 +3961,6 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 
 [[package]]
 name = "lru"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "234cf4f4a04dc1f57e24b96cc0cd600cf2af460d4161ac5ecdd0af8e1f3b2a38"
-dependencies = [
- "hashbrown 0.15.5",
-]
-
-[[package]]
-name = "lru"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "227748d55f2f0ab4735d87fd623798cb6b664512fe979705f829c9f81c934465"
@@ -4023,28 +4035,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273"
 
 [[package]]
-name = "memfd"
-version = "0.6.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
-dependencies = [
- "rustix",
-]
-
-[[package]]
 name = "memmap2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83faa42c0a078c393f6b29d5db232d8be22776a891f8f56e5284faee4a20b327"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "memmap2"
-version = "0.9.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
 ]
@@ -4224,6 +4218,16 @@ name = "num-bigint"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -4540,104 +4544,98 @@ dependencies = [
  "elliptic-curve",
  "hex",
  "primeorder",
- "sha2",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "sha2 0.10.9",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
 name = "p3-air"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
+ "hashbrown 0.17.2",
  "p3-field",
  "p3-matrix",
- "tracing",
-]
-
-[[package]]
-name = "p3-bn254"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "num-bigint 0.4.6",
- "p3-field",
- "p3-poseidon2",
- "p3-symmetric",
- "p3-util",
- "paste",
- "rand 0.10.3",
- "serde",
-]
-
-[[package]]
-name = "p3-challenger"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "p3-field",
- "p3-maybe-rayon",
- "p3-monty-31",
- "p3-symmetric",
- "p3-util",
- "tracing",
-]
-
-[[package]]
-name = "p3-circle"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "itertools 0.14.0",
- "p3-challenger",
- "p3-commit",
- "p3-dft",
- "p3-field",
- "p3-fri",
- "p3-matrix",
- "p3-maybe-rayon",
- "p3-util",
  "serde",
  "thiserror 2.0.17",
  "tracing",
 ]
 
 [[package]]
-name = "p3-commit"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+name = "p3-blake3"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
- "p3-challenger",
- "p3-dft",
- "p3-field",
- "p3-interpolation",
- "p3-matrix",
- "p3-multilinear-util",
+ "blake3",
+ "cpufeatures 0.3.1",
+ "p3-symmetric",
  "p3-util",
+]
+
+[[package]]
+name = "p3-bn254"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
+dependencies = [
+ "num-bigint 0.5.1",
+ "p3-field",
+ "p3-poseidon2",
+ "p3-symmetric",
+ "p3-util",
+ "rand 0.10.3",
  "serde",
 ]
 
 [[package]]
-name = "p3-dft"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+name = "p3-challenger"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "p3-field",
+ "p3-keccak",
+ "p3-maybe-rayon",
+ "p3-symmetric",
+ "p3-util",
+ "thiserror 2.0.17",
+ "tracing",
+]
+
+[[package]]
+name = "p3-commit"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-dft",
  "p3-field",
  "p3-matrix",
  "p3-maybe-rayon",
  "p3-util",
- "spin 0.10.1",
+ "serde",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "p3-dft"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-util",
+ "spin 0.12.3",
  "tracing",
 ]
 
 [[package]]
 name = "p3-field"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
- "num-bigint 0.4.6",
+ "itertools 0.15.0",
+ "num-bigint 0.5.1",
  "p3-maybe-rayon",
  "p3-util",
  "paste",
@@ -4648,41 +4646,31 @@ dependencies = [
 
 [[package]]
 name = "p3-fri"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "p3-challenger",
  "p3-commit",
  "p3-dft",
  "p3-field",
- "p3-interpolation",
  "p3-matrix",
  "p3-maybe-rayon",
+ "p3-security",
  "p3-util",
  "rand 0.10.3",
  "serde",
- "spin 0.10.1",
+ "spin 0.12.3",
  "thiserror 2.0.17",
  "tracing",
 ]
 
 [[package]]
-name = "p3-interpolation"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "p3-field",
- "p3-matrix",
- "p3-maybe-rayon",
- "p3-util",
-]
-
-[[package]]
 name = "p3-keccak"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
+ "cpufeatures 0.3.1",
  "p3-symmetric",
  "p3-util",
  "tiny-keccak",
@@ -4690,8 +4678,8 @@ dependencies = [
 
 [[package]]
 name = "p3-keccak-air"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
  "p3-air",
  "p3-field",
@@ -4704,10 +4692,9 @@ dependencies = [
 
 [[package]]
 name = "p3-koala-bear"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "p3-challenger",
  "p3-field",
  "p3-mds",
  "p3-monty-31",
@@ -4719,10 +4706,10 @@ dependencies = [
 
 [[package]]
 name = "p3-matrix"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "p3-field",
  "p3-maybe-rayon",
  "p3-util",
@@ -4733,16 +4720,16 @@ dependencies = [
 
 [[package]]
 name = "p3-maybe-rayon"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "p3-mds"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
  "p3-dft",
  "p3-field",
@@ -4753,10 +4740,10 @@ dependencies = [
 
 [[package]]
 name = "p3-merkle-tree"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "p3-commit",
  "p3-field",
  "p3-matrix",
@@ -4765,38 +4752,18 @@ dependencies = [
  "p3-util",
  "rand 0.10.3",
  "serde",
+ "spin 0.12.3",
  "thiserror 2.0.17",
  "tracing",
 ]
 
 [[package]]
-name = "p3-mersenne-31"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "itertools 0.14.0",
- "num-bigint 0.4.6",
- "p3-challenger",
- "p3-dft",
- "p3-field",
- "p3-matrix",
- "p3-mds",
- "p3-poseidon1",
- "p3-poseidon2",
- "p3-symmetric",
- "p3-util",
- "paste",
- "rand 0.10.3",
- "serde",
-]
-
-[[package]]
 name = "p3-monty-31"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
- "num-bigint 0.4.6",
+ "itertools 0.15.0",
+ "num-bigint 0.5.1",
  "p3-dft",
  "p3-field",
  "p3-matrix",
@@ -4806,73 +4773,85 @@ dependencies = [
  "p3-poseidon2",
  "p3-symmetric",
  "p3-util",
- "paste",
  "rand 0.10.3",
  "serde",
- "spin 0.10.1",
- "tracing",
-]
-
-[[package]]
-name = "p3-multilinear-util"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
-dependencies = [
- "itertools 0.14.0",
- "p3-field",
- "p3-matrix",
- "p3-maybe-rayon",
- "p3-util",
- "rand 0.10.3",
- "serde",
+ "spin 0.12.3",
  "tracing",
 ]
 
 [[package]]
 name = "p3-poseidon1"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
  "p3-field",
+ "p3-mds",
  "p3-symmetric",
  "rand 0.10.3",
 ]
 
 [[package]]
 name = "p3-poseidon2"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
  "p3-field",
  "p3-mds",
  "p3-symmetric",
  "p3-util",
  "rand 0.10.3",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "p3-security"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
+dependencies = [
+ "libm",
+ "p3-air",
+ "p3-commit",
+ "p3-field",
+ "serde",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "p3-sha256"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
+dependencies = [
+ "cpufeatures 0.3.1",
+ "p3-symmetric",
+ "p3-util",
+ "sha2 0.11.3",
 ]
 
 [[package]]
 name = "p3-symmetric"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "p3-field",
  "p3-util",
  "serde",
+ "thiserror 2.0.17",
 ]
 
 [[package]]
 name = "p3-uni-stark"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "p3-air",
  "p3-challenger",
  "p3-commit",
  "p3-field",
  "p3-matrix",
  "p3-maybe-rayon",
+ "p3-security",
  "p3-util",
  "serde",
  "thiserror 2.0.17",
@@ -4881,11 +4860,11 @@ dependencies = [
 
 [[package]]
 name = "p3-util"
-version = "0.5.1"
-source = "git+https://github.com/ProjectZKM/Plonky3?rev=4dd0d47a8176503fbaa7293c9f0e3b20004e16b2#4dd0d47a8176503fbaa7293c9f0e3b20004e16b2"
+version = "0.8.0"
+source = "git+https://github.com/ProjectZKM/Plonky3#5ccd557f5f1a21f5a4c4b0bad83da8729ba2f091"
 dependencies = [
+ "p3-maybe-rayon",
  "serde",
- "transpose",
 ]
 
 [[package]]
@@ -5171,15 +5150,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f84267b20a16ea918e43c6a88433c2d54fa145c92a811b5b047ccbe153674483"
 
 [[package]]
-name = "portable-atomic-util"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a106d1259c23fac8e543272398ae0e3c0b8d33c88ed73d0cc71b0f1d902618"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
 name = "potential_utf"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5380,7 +5350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "once_cell",
@@ -5413,7 +5383,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.111",
@@ -5570,6 +5540,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
 dependencies = [
+ "chacha20",
  "rand_core 0.10.1",
 ]
 
@@ -6552,7 +6523,7 @@ dependencies = [
  "p256",
  "revm-primitives",
  "ripemd",
- "sha2",
+ "sha2 0.10.9",
  "substrate-bn",
 ]
 
@@ -7176,6 +7147,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha3"
 version = "0.10.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7242,12 +7224,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56199f7ddabf13fe5074ce809e7d3f42b42ae711800501b5b16ea82ad029c39d"
 
 [[package]]
-name = "size"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fed904c7fb2856d868b92464fc8fa597fce366edea1a9cbfaa8cb5fe080bd6d"
-
-[[package]]
 name = "slab"
 version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7300,9 +7276,9 @@ checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
 
 [[package]]
 name = "spin"
-version = "0.10.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 dependencies = [
  "lock_api",
 ]
@@ -7328,12 +7304,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "strength_reduce"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strsim"
@@ -7403,7 +7373,7 @@ dependencies = [
  "num-bigint 0.4.6",
  "rand 0.8.5",
  "rustc-hex",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
@@ -7996,16 +7966,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "transpose"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
-dependencies = [
- "num-integer",
- "strength_reduce",
 ]
 
 [[package]]
@@ -8984,15 +8944,15 @@ dependencies = [
  "pasta_curves 0.5.1",
  "rand 0.8.5",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "sha3",
  "subtle",
 ]
 
 [[package]]
 name = "zkm-build"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -9002,15 +8962,14 @@ dependencies = [
 
 [[package]]
 name = "zkm-core-executor"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "anyhow",
  "bincode",
  "bytemuck",
  "elf",
  "enum-map",
- "env_logger",
  "eyre",
  "hashbrown 0.14.5",
  "hex",
@@ -9024,47 +8983,36 @@ dependencies = [
  "p3-koala-bear",
  "p3-maybe-rayon",
  "p3-symmetric",
- "rand 0.8.5",
- "rayon-scan",
  "rustc-hash 2.1.1",
  "serde",
  "serde_json",
- "sha2",
  "strum 0.26.3",
  "strum_macros 0.26.4",
  "thiserror 1.0.69",
  "tiny-keccak",
  "tracing",
- "tracing-subscriber",
  "typenum",
  "vec_map",
  "zkm-core-jit",
  "zkm-curves",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-core-jit"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "dynasmrt",
- "hashbrown 0.14.5",
- "libc",
- "memfd",
- "memmap2 0.9.11",
- "p3-field",
- "p3-koala-bear",
  "serde",
  "thiserror 1.0.69",
- "tracing",
 ]
 
 [[package]]
 name = "zkm-core-machine"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -9080,6 +9028,7 @@ dependencies = [
  "p256",
  "p3-air",
  "p3-challenger",
+ "p3-commit",
  "p3-field",
  "p3-keccak-air",
  "p3-koala-bear",
@@ -9088,17 +9037,14 @@ dependencies = [
  "p3-poseidon2",
  "p3-uni-stark",
  "p3-util",
- "rand 0.8.5",
  "rayon",
  "rayon-scan",
  "serde",
  "serde_json",
- "size",
  "snowbridge-amcl",
  "static_assertions",
  "strum 0.26.3",
  "strum_macros 0.26.4",
- "tempfile",
  "thiserror 1.0.69",
  "tiny-keccak",
  "tracing",
@@ -9110,13 +9056,13 @@ dependencies = [
  "zkm-curves",
  "zkm-derive",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-cuda"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "ctrlc",
@@ -9133,8 +9079,8 @@ dependencies = [
 
 [[package]]
 name = "zkm-curves"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "cfg-if",
  "curve25519-dalek",
@@ -9152,13 +9098,13 @@ dependencies = [
  "tracing",
  "typenum",
  "zkm-poly",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-derive"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9167,44 +9113,44 @@ dependencies = [
 
 [[package]]
 name = "zkm-lib"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "cfg-if",
  "elliptic-curve",
  "serde",
- "sha2",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "sha2 0.10.9",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-lib"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren#0dd65a15db3d7bad5cf582c5dbc7492440ea2830"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "cfg-if",
  "elliptic-curve",
  "serde",
- "sha2",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "sha2 0.10.9",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
 name = "zkm-pcs"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "arrayref",
  "bincode",
  "hashbrown 0.14.5",
  "itertools 0.13.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "num-traits",
  "p3-air",
+ "p3-blake3",
  "p3-challenger",
- "p3-circle",
  "p3-commit",
  "p3-dft",
  "p3-field",
@@ -9214,32 +9160,29 @@ dependencies = [
  "p3-matrix",
  "p3-maybe-rayon",
  "p3-merkle-tree",
- "p3-mersenne-31",
  "p3-poseidon2",
+ "p3-sha256",
  "p3-symmetric",
  "p3-uni-stark",
  "p3-util",
- "rand 0.8.5",
  "rayon",
  "rayon-scan",
  "rmp-serde",
  "serde",
+ "serde_json",
  "strum 0.26.3",
  "strum_macros 0.26.4",
  "sysinfo",
  "tracing",
- "tracing-forest",
- "tracing-subscriber",
  "zkm-derive",
  "zkm-poly",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
- "zkm-zkvm 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-poly"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "itertools 0.13.0",
  "p3-field",
@@ -9247,48 +9190,48 @@ dependencies = [
 
 [[package]]
 name = "zkm-primitives"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "blake3",
  "hex",
  "lazy_static",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "p3-field",
  "p3-koala-bear",
  "p3-monty-31",
  "p3-poseidon2",
  "p3-symmetric",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "tracing",
 ]
 
 [[package]]
 name = "zkm-primitives"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren#0dd65a15db3d7bad5cf582c5dbc7492440ea2830"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "blake3",
  "hex",
  "lazy_static",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "p3-field",
  "p3-koala-bear",
  "p3-monty-31",
  "p3-poseidon2",
  "p3-symmetric",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "tracing",
 ]
 
 [[package]]
 name = "zkm-prover"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9297,8 +9240,7 @@ dependencies = [
  "eyre",
  "hex",
  "itertools 0.13.0",
- "lru 0.12.5",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "p3-air",
  "p3-bn254",
  "p3-challenger",
@@ -9318,7 +9260,7 @@ dependencies = [
  "zkm-core-executor",
  "zkm-core-machine",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
  "zkm-recursion-circuit",
  "zkm-recursion-compiler",
  "zkm-recursion-core",
@@ -9327,12 +9269,11 @@ dependencies = [
 
 [[package]]
 name = "zkm-recursion-circuit"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "hashbrown 0.14.5",
  "itertools 0.13.0",
- "num-traits",
  "p3-air",
  "p3-bn254",
  "p3-challenger",
@@ -9344,7 +9285,6 @@ dependencies = [
  "p3-matrix",
  "p3-symmetric",
  "p3-util",
- "rand 0.8.5",
  "rayon",
  "serde",
  "tracing",
@@ -9352,16 +9292,15 @@ dependencies = [
  "zkm-core-machine",
  "zkm-derive",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
  "zkm-recursion-compiler",
  "zkm-recursion-core",
- "zkm-recursion-gnark-ffi",
 ]
 
 [[package]]
 name = "zkm-recursion-compiler"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "backtrace",
  "itertools 0.13.0",
@@ -9374,15 +9313,15 @@ dependencies = [
  "vec_map",
  "zkm-core-machine",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
  "zkm-recursion-core",
  "zkm-recursion-derive",
 ]
 
 [[package]]
 name = "zkm-recursion-core"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "backtrace",
  "bincode",
@@ -9406,7 +9345,7 @@ dependencies = [
  "p3-util",
  "rand 0.8.5",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "static_assertions",
  "thiserror 1.0.69",
  "tracing",
@@ -9415,13 +9354,13 @@ dependencies = [
  "zkm-core-machine",
  "zkm-derive",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
 ]
 
 [[package]]
 name = "zkm-recursion-derive"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -9429,8 +9368,8 @@ dependencies = [
 
 [[package]]
 name = "zkm-recursion-gnark-ffi"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9438,13 +9377,13 @@ dependencies = [
  "cfg-if",
  "hex",
  "log",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "p3-field",
  "p3-koala-bear",
  "p3-symmetric",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "tempfile",
  "zkm-core-machine",
  "zkm-pcs",
@@ -9453,10 +9392,9 @@ dependencies = [
 
 [[package]]
 name = "zkm-sdk"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
- "alloy-primitives",
  "anyhow",
  "async-trait",
  "bincode",
@@ -9469,7 +9407,7 @@ dependencies = [
  "indicatif",
  "itertools 0.13.0",
  "log",
- "num-bigint 0.4.6",
+ "num-bigint 0.5.1",
  "p3-field",
  "p3-fri",
  "p3-koala-bear",
@@ -9477,6 +9415,7 @@ dependencies = [
  "reqwest 0.11.27",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "strum 0.26.3",
  "strum_macros 0.26.4",
  "tar",
@@ -9494,30 +9433,14 @@ dependencies = [
  "zkm-core-machine",
  "zkm-cuda",
  "zkm-pcs",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=f3e69bb210ff63ebe9389d2c00e449621341c0f2)",
  "zkm-prover",
 ]
 
 [[package]]
 name = "zkm-zkvm"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0#8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0"
-dependencies = [
- "bincode",
- "cfg-if",
- "getrandom 0.2.16",
- "lazy_static",
- "rand 0.8.5",
- "serde",
- "sha2",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren?rev=8a9ab4fed7d83e1acfd08d40ceacd12ddf8a00c0)",
-]
-
-[[package]]
-name = "zkm-zkvm"
-version = "2.0.0"
-source = "git+https://github.com/ProjectZKM/Ziren#0dd65a15db3d7bad5cf582c5dbc7492440ea2830"
+version = "2.2.0"
+source = "git+https://github.com/ProjectZKM/Ziren#f3e69bb210ff63ebe9389d2c00e449621341c0f2"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -9526,9 +9449,9 @@ dependencies = [
  "libm",
  "rand 0.8.5",
  "serde",
- "sha2",
- "zkm-lib 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
- "zkm-primitives 2.0.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "sha2 0.10.9",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
+ "zkm-primitives 2.2.0 (git+https://github.com/ProjectZKM/Ziren)",
 ]
 
 [[package]]
