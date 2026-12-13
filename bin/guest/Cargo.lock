@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "zkm-lib"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -4594,7 +4594,7 @@ dependencies = [
 
 [[package]]
 name = "zkm-primitives"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bincode",
  "blake3",
@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "zkm-zkvm"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bincode",
  "cfg-if",
