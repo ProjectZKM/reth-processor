@@ -168,22 +168,27 @@ core::arch::global_asm!(include_str!("jumpdest.s"));
 
 #[cfg(target_os = "zkvm")]
 extern "C" {
-    /// [`jump_table_walk`] in assembly (`jumpdest.s`): `code` readable up to
-    /// `len + 32`, `table` holding `⌈len/8⌉` zeroed bytes.
+    /// [`jump_table_walk`] in assembly (`jumpdest.s`): `code[len..len + 33]`
+    /// zero, `table` holding `⌈len/8⌉` zeroed bytes.
     fn reth_jumpdest_scan(code: *const u8, len: usize, table: *mut u8);
 }
 
 /// The `JUMPDEST` bitmap of the first `len` bytes of `padded`, bit `i & 7` of
 /// byte `i >> 3` set when byte `i` starts an instruction and is `0x5b`.
 ///
-/// `padded` holds the code's [`RawCode::PADDING`] bytes past `len`.  The walk
-/// is six cycles per opcode in the zkVM against nine compiled, which saves
-/// ~5.6 M of the ~400 M cycles of a mainnet block (~3 M opcodes walked).
+/// `padded` holds the code's [`RawCode::PADDING`] zero bytes past `len`; the
+/// walk in the zkVM stops at the first of them it reaches.  It is 4 1/3
+/// cycles per opcode against nine compiled (~3 M opcodes walked per mainnet
+/// block).
+///
+/// # Panics
+/// Panics if the padding is missing or not zero.
 fn jump_table(padded: &[u8], len: usize) -> Vec<u8> {
     assert!(len + RawCode::PADDING <= padded.len());
+    assert!(padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0), "code padding is not zero");
     let mut table = vec![0u8; len.div_ceil(8)];
-    // SAFETY: `padded` is readable up to `len + 32` and `table` holds
-    // `⌈len/8⌉` zeroed bytes, as the walk requires.
+    // SAFETY: `padded[len..len + 33]` is zero and `table` holds `⌈len/8⌉`
+    // zeroed bytes, as the walk requires.
     #[cfg(target_os = "zkvm")]
     unsafe {
         reth_jumpdest_scan(padded.as_ptr(), len, table.as_mut_ptr())
