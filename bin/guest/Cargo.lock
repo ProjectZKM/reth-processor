@@ -2228,6 +2228,7 @@ dependencies = [
  "rlp",
  "serde",
  "thiserror 1.0.69",
+ "zkm-lib",
 ]
 
 [[package]]

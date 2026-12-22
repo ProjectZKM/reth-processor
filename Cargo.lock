@@ -4117,6 +4117,7 @@ dependencies = [
  "rlp",
  "serde",
  "thiserror 1.0.69",
+ "zkm-lib 2.2.0 (git+https://github.com/ProjectZKM/Ziren?rev=81f3f534ef4571cd87f21994318d26504adb6e1c)",
 ]
 
 [[package]]
