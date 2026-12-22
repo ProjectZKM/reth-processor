@@ -544,23 +544,36 @@ impl ArenaTrie {
         let mut children = [NONE; 16];
         children[0] = self.common_child(h0, p0, w0, s)?;
         children[1] = self.common_child(h1, p1, w1, s)?;
+        // The cursors of the node and of the stream are locals in this loop
+        // and go back to `rest` and `s` only around the call for a child of
+        // another shape.
+        let base = self.stream.as_ptr() as usize;
+        let tags = s.buf;
+        let mut pos = s.pos;
+        let mut items = rest;
         for slot in children[2..].iter_mut() {
-            match rest.first() {
+            match items.first() {
                 Some(&alloy_rlp::EMPTY_STRING_CODE) => {
-                    rest = &rest[1..];
+                    items = &items[1..];
                 }
-                Some(&DIGEST_STRING_CODE) if rest.len() >= 33 && s.peek() == Some(TAG_DIGEST) => {
-                    s.pos += 1;
-                    let off = rest.as_ptr() as usize + 1 - self.stream.as_ptr() as usize;
+                Some(&DIGEST_STRING_CODE)
+                    if items.len() >= 33 && tags.get(pos) == Some(&TAG_DIGEST) =>
+                {
+                    pos += 1;
+                    let off = items.as_ptr() as usize + 1 - base;
                     *slot = DIGEST_BIT | off as NodeId;
-                    rest = &rest[33..];
+                    items = &items[33..];
                 }
                 _ => {
-                    let (h, item, whole) = take_item(&mut rest)?;
+                    s.pos = pos;
+                    let (h, item, whole) = take_item(&mut items)?;
                     *slot = self.child(h, item, whole, s)?;
+                    pos = s.pos;
                 }
             }
         }
+        s.pos = pos;
+        rest = items;
         let (h, value, _) = take_item(&mut rest)?;
         if h.list || !value.is_empty() {
             return Err(Error::WitnessFormat("branch node with value"));
