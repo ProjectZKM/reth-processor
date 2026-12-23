@@ -535,6 +535,11 @@ impl MptNode {
     ///
     /// This method attempts to remove a key-value pair from the trie. If the key is
     /// present, it returns `true`. Otherwise, it returns `false`.
+    ///
+    /// A branch left with one child collapses into it, in a way that depends on the
+    /// child's kind.  When that child is an unresolved digest the branch stays as it is:
+    /// an insertion may give it a second child, and until then the trie's hash is not
+    /// the root of the trie it stands for.
     #[inline]
     pub fn delete(&mut self, key: &[u8]) -> Result<bool, Error> {
         self.delete_internal(&to_nibs(key))
@@ -566,7 +571,7 @@ impl MptNode {
                 // there will always be at least one remaining node
                 let (index, node) = remaining.next().unwrap();
                 // if there is only exactly one node left, we need to convert the branch
-                if remaining.next().is_none() {
+                if remaining.next().is_none() && !node.as_ref().is_some_and(|n| n.is_digest()) {
                     let mut orphan = node.take().unwrap();
                     match &mut orphan.data {
                         // if the orphan is a leaf, prepend the corresponding nib to it
@@ -587,14 +592,14 @@ impl MptNode {
                                 mem::take(orphan_child),
                             );
                         }
-                        // if the orphan is a branch or digest, convert to an extension
-                        MptNodeData::Branch(_) | MptNodeData::Digest(_) => {
+                        // if the orphan is a branch, convert to an extension
+                        MptNodeData::Branch(_) => {
                             self.data = MptNodeData::Extension(
                                 to_encoded_path(&[index as u8], false),
                                 orphan,
                             );
                         }
-                        MptNodeData::Null => unreachable!(),
+                        MptNodeData::Null | MptNodeData::Digest(_) => unreachable!(),
                     }
                 }
             }

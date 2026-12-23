@@ -255,11 +255,23 @@ pub struct ArenaTrie {
     /// The witness stream the digest slots point into (empty for a trie
     /// built by insertion).
     stream: Bytes,
+    /// Branches that a deletion left with a single child the witness does
+    /// not resolve.  Whether such a branch becomes an extension to the child
+    /// or merges into it depends on the child's kind, which a digest does
+    /// not tell, so the branch stays as it is: a later insertion may give it
+    /// a second child, and [`Self::try_hash`] refuses the trie otherwise.
+    unsettled: Vec<NodeId>,
 }
 
 impl Default for ArenaTrie {
     fn default() -> Self {
-        Self { nodes: vec![Node::Null], refs: vec![None], root: 0, stream: Bytes::new() }
+        Self {
+            nodes: vec![Node::Null],
+            refs: vec![None],
+            root: 0,
+            stream: Bytes::new(),
+            unsettled: Vec::new(),
+        }
     }
 }
 
@@ -344,6 +356,7 @@ impl ArenaTrie {
             refs: Vec::with_capacity(cap),
             root: NONE,
             stream: stream.clone(),
+            unsettled: Vec::new(),
         };
         let mut s = Stream { buf: &stream, pos: 0 };
         let id = trie.build(&mut s, root, None)?;
@@ -586,19 +599,41 @@ impl ArenaTrie {
     pub fn clear(&mut self) {
         self.nodes[self.root as usize] = Node::Null;
         self.refs[self.root as usize] = None;
+        self.unsettled.clear();
     }
 
     // -- hashing -------------------------------------------------------------
 
     /// The root hash.
+    ///
+    /// # Panics
+    /// Panics where [`Self::try_hash`] returns an error.
     pub fn hash(&mut self) -> B256 {
-        match self.nodes[self.root as usize] {
+        self.try_hash().expect("the last child of a collapsed branch is in the witness")
+    }
+
+    /// The root hash, or [`Error::NodeNotResolved`] when a deletion left a
+    /// branch with a single child that the witness does not resolve: the
+    /// root then depends on the kind of that child.
+    pub fn try_hash(&mut self) -> Result<B256, Error> {
+        for id in &self.unsettled {
+            if let Node::Branch(children) = &self.nodes[*id as usize] {
+                let mut present = children.iter().filter(|child| **child != NONE);
+                if let (Some(child), None) = (present.next(), present.next()) {
+                    let digest =
+                        if Self::is_digest(*child) { self.digest_at(*child) } else { B256::ZERO };
+                    return Err(Error::NodeNotResolved(digest));
+                }
+            }
+        }
+        self.unsettled.clear();
+        Ok(match self.nodes[self.root as usize] {
             Node::Null => EMPTY_ROOT,
             _ => match self.reference(self.root) {
                 Ref::Digest(d) => d,
                 Ref::Bytes(b) => keccak(b).into(),
             },
-        }
+        })
     }
 
     fn reference(&mut self, id: NodeId) -> Ref {
@@ -827,6 +862,14 @@ impl ArenaTrie {
         self.delete_internal(self.root, &nibs[..n])
     }
 
+    /// Deletes `key_nibs` below the node `id`.
+    ///
+    /// A branch left with one child collapses into it: a leaf or an extension
+    /// takes the branch's nibble into its path, a branch goes under an
+    /// extension for that nibble.  A child the witness does not resolve could
+    /// be either, so the branch then stays as it is and is listed in
+    /// `unsettled`.  The child of a branch is never empty, and an unresolved
+    /// one is a digest slot, not a node.
     fn delete_internal(&mut self, id: NodeId, key_nibs: &[u8]) -> Result<bool, Error> {
         if Self::is_digest(id) {
             return Err(Error::NodeNotResolved(self.digest_at(id)));
@@ -853,12 +896,10 @@ impl ArenaTrie {
                 let (index, orphan) = remaining.next().map(|(i, c)| (i, *c)).unwrap();
                 if remaining.next().is_none() {
                     // one child left: the branch collapses into it
-                    let new = if Self::is_digest(orphan) {
-                        // a digest slot has no node: the branch becomes an
-                        // extension to the digest
-                        Node::Extension(to_encoded_path(&[index as u8], false).into(), orphan)
+                    if Self::is_digest(orphan) {
+                        self.unsettled.push(id);
                     } else {
-                        match mem::replace(&mut self.nodes[orphan as usize], Node::Null) {
+                        let new = match mem::replace(&mut self.nodes[orphan as usize], Node::Null) {
                             Node::Leaf(prefix, value) => {
                                 let mut nibs = vec![index as u8];
                                 nibs.extend(prefix_nibs(&prefix));
@@ -869,7 +910,7 @@ impl ArenaTrie {
                                 nibs.extend(prefix_nibs(&prefix));
                                 Node::Extension(to_encoded_path(&nibs, false).into(), child)
                             }
-                            node @ (Node::Branch(_) | Node::Digest(_)) => {
+                            node @ Node::Branch(_) => {
                                 // the orphan keeps its slot; the branch becomes an extension to it
                                 self.nodes[orphan as usize] = node;
                                 Node::Extension(
@@ -877,10 +918,10 @@ impl ArenaTrie {
                                     orphan,
                                 )
                             }
-                            Node::Null => unreachable!(),
-                        }
-                    };
-                    self.nodes[id as usize] = new;
+                            Node::Null | Node::Digest(_) => unreachable!(),
+                        };
+                        self.nodes[id as usize] = new;
+                    }
                 }
             }
             Node::Leaf(prefix, _) => {
@@ -1276,6 +1317,201 @@ mod tests {
             }
         }
         assert_eq!(arena.hash(), oracle.hash());
+    }
+
+    /// Replaces hashed children all over `node` by their digests, each with probability
+    /// `one_in`⁻¹, as a witness that holds only some paths does; returns how many.
+    fn plant_digests(node: &mut MptNode, one_in: u64, s: &mut u64) -> usize {
+        let mut planted = 0;
+        let mut visit = |child: &mut MptNode, s: &mut u64| {
+            if is_hashed(child) && !child.is_digest() && rng(s) % one_in == 0 {
+                let h = child.hash();
+                *child.data_mut() = MptNodeData::Digest(h);
+                1
+            } else {
+                plant_digests(child, one_in, s)
+            }
+        };
+        match node.data_mut() {
+            MptNodeData::Branch(children) => {
+                for child in children.iter_mut().flatten() {
+                    planted += visit(child, s);
+                }
+            }
+            MptNodeData::Extension(_, child) => planted += visit(child, s),
+            _ => {}
+        }
+        planted
+    }
+
+    /// Inserts and deletes on `full` and on the arena trie built from the witness stream
+    /// of `partial`, which is `full` with some subtrees replaced by their digests; a key
+    /// whose path the witness does not resolve is skipped.  Every root the arena trie
+    /// gives is the root of `full`.  Returns how many root checks gave a root, how many
+    /// were refused, and how many gave a root after a refused one.
+    fn mutate_partial(
+        mut full: MptNode,
+        partial: &MptNode,
+        keys: &[Vec<u8>],
+        s: &mut u64,
+        tag: &str,
+    ) -> [usize; 3] {
+        let mut arena = arena_of(partial);
+        assert_eq!(arena.hash(), full.hash(), "{tag}: root of the witness");
+        let mut counts = [0; 3];
+        let mut refused = false;
+        for step in 0..600u64 {
+            let k = &keys[(rng(s) % keys.len() as u64) as usize];
+            match arena.get(k) {
+                Ok(value) => assert_eq!(value, full.get(k).unwrap(), "{tag}: get at step {step}"),
+                Err(_) => continue,
+            }
+            if rng(s) % 3 == 0 {
+                assert_eq!(arena.delete(k).unwrap(), full.delete(k).unwrap(), "{tag}: step {step}");
+            } else {
+                let v = match rng(s) % 4 {
+                    0 => vec![(rng(s) % 127) as u8 + 1],
+                    1 => rng(s).to_be_bytes()[..3].to_vec(),
+                    _ => key(rng(s)).to_vec(),
+                };
+                assert_eq!(
+                    arena.insert(k, v.clone()).unwrap(),
+                    full.insert(k, v).unwrap(),
+                    "{tag}: step {step}"
+                );
+            }
+            if step % 7 == 0 || step == 599 {
+                match arena.try_hash() {
+                    Ok(root) => {
+                        assert_eq!(root, full.hash(), "{tag}: root after step {step}");
+                        counts[0] += 1;
+                        counts[2] += refused as usize;
+                        refused = false;
+                    }
+                    Err(Error::NodeNotResolved(_)) => {
+                        counts[1] += 1;
+                        refused = true;
+                    }
+                    Err(e) => panic!("{tag}: root after step {step}: {e:?}"),
+                }
+            }
+        }
+        counts
+    }
+
+    /// Witnesses with digests at random depths, so that a branch keeps runs of digest
+    /// children next to resolved, inline and absent ones: hashed 32-byte keys, and short
+    /// keys with short values, whose nodes are referenced in line.  The reference trie
+    /// holds every node, so a deletion next to a hidden node is compared with what the
+    /// whole trie gives: the arena trie returns that root or refuses.
+    #[test]
+    fn partial_witness_mutations_match_oracle() {
+        let mut planted = 0;
+        let mut counts = [0; 3];
+        let mut add = |c: [usize; 3]| (0..3).for_each(|i| counts[i] += c[i]);
+        for seed in 1..=40u64 {
+            let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let n = [3u64, 20, 150, 700][(seed % 4) as usize];
+            let mut keys: Vec<Vec<u8>> = (0..n + n / 2).map(|i| key(i).to_vec()).collect();
+            let mut full = MptNode::default();
+            for k in &keys[..n as usize] {
+                full.insert_rlp(k, U256::from(rng(&mut s))).unwrap();
+            }
+            let mut partial = full.clone();
+            planted += plant_digests(&mut partial, 2 + seed % 5, &mut s);
+            add(mutate_partial(
+                full,
+                &partial,
+                &keys,
+                &mut s,
+                &format!("hashed keys, seed {seed}"),
+            ));
+
+            keys.clear();
+            let len = if n > 150 { 3 } else { 2 };
+            for _ in 0..n {
+                keys.push(rng(&mut s).to_be_bytes()[..len].to_vec());
+            }
+            let mut full = MptNode::default();
+            for k in &keys[..(2 * n as usize / 3).max(1)] {
+                let v = if rng(&mut s) % 2 == 0 { vec![7u8] } else { key(rng(&mut s)).to_vec() };
+                full.insert(k, v).unwrap();
+            }
+            let mut partial = full.clone();
+            planted += plant_digests(&mut partial, 2 + seed % 5, &mut s);
+            add(mutate_partial(full, &partial, &keys, &mut s, &format!("short keys, seed {seed}")));
+        }
+        assert!(planted > 1000, "{planted}");
+        assert!(counts[0] > 1000 && counts[1] > 100 && counts[2] > 5, "{counts:?}");
+    }
+
+    /// The first key `key(i)`, `i >= from`, whose first nibble is `nibble`.
+    fn key_at(nibble: u8, from: u64) -> B256 {
+        (from..).map(key).find(|k| k[0] >> 4 == nibble).unwrap()
+    }
+
+    /// A trie of `keys` with 26-byte values, so that every leaf is referenced by digest.
+    fn trie_of(keys: &[B256]) -> MptNode {
+        let mut trie = MptNode::default();
+        for k in keys {
+            trie.insert_rlp(k.as_slice(), U256::from(1u64) << 200).unwrap();
+        }
+        trie
+    }
+
+    /// A root branch with children at nibbles 2 and 9 loses the one at 2.  What the
+    /// branch becomes depends on the kind of the child at 9, a leaf or a branch, so a
+    /// witness that gives only its digest is refused for both; with the child in the
+    /// witness the root is that of the trie without the key.
+    #[test]
+    fn collapse_onto_an_unresolved_child_is_refused() {
+        let a = key_at(2, 0);
+        let b = key_at(9, 0);
+        let b2 = key_at(9, 1 + (0..).find(|i| key(*i) == b).unwrap());
+        for kept in [vec![b], vec![b, b2]] {
+            let mut keys = kept.clone();
+            keys.push(a);
+            let full = trie_of(&keys);
+
+            let mut arena = arena_of(&full);
+            assert!(arena.delete(a.as_slice()).unwrap());
+            assert_eq!(arena.try_hash().unwrap(), trie_of(&kept).hash());
+
+            let mut partial = full.clone();
+            assert!(plant_digest(&mut partial, 9));
+            let mut arena = arena_of(&partial);
+            assert!(arena.delete(a.as_slice()).unwrap());
+            assert!(matches!(arena.try_hash(), Err(Error::NodeNotResolved(_))), "{}", kept.len());
+        }
+    }
+
+    /// A branch that a deletion leaves with one unresolved child and that an insertion
+    /// then gives a second child has the root of the whole trie after both updates, in
+    /// either order of the two, in the arena trie and in the reference trie.
+    #[test]
+    fn an_insertion_settles_a_collapsed_branch() {
+        let (a, b, c) = (key_at(2, 0), key_at(9, 0), key_at(12, 0));
+        let expected = trie_of(&[b, c]).hash();
+        let mut partial = trie_of(&[a, b]);
+        assert!(plant_digest(&mut partial, 9));
+        let value = U256::from(1u64) << 200;
+        for delete_first in [true, false] {
+            let mut arena = arena_of(&partial);
+            let mut reference = partial.clone();
+            if delete_first {
+                assert!(arena.delete(a.as_slice()).unwrap());
+                assert!(reference.delete(a.as_slice()).unwrap());
+                assert!(arena.try_hash().is_err());
+            }
+            assert!(arena.insert_rlp(c.as_slice(), value).unwrap());
+            assert!(reference.insert_rlp(c.as_slice(), value).unwrap());
+            if !delete_first {
+                assert!(arena.delete(a.as_slice()).unwrap());
+                assert!(reference.delete(a.as_slice()).unwrap());
+            }
+            assert_eq!(arena.try_hash().unwrap(), expected, "delete first: {delete_first}");
+            assert_eq!(reference.hash(), expected, "delete first: {delete_first}");
+        }
     }
 
     #[test]
