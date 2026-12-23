@@ -14,6 +14,7 @@ include!("../guest_image.rs");
 
 fn main() {
     println!("cargo:rerun-if-env-changed=ETH_PROOFS_BUILD_ELF");
+    check_guest_lock("../guest");
     if let Ok(path) = std::env::var("ETH_PROOFS_BUILD_ELF") {
         let path = std::fs::canonicalize(path).expect("ETH_PROOFS_BUILD_ELF must exist");
         println!("cargo:rerun-if-changed={}", path.display());

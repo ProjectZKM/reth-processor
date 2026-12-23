@@ -12,6 +12,7 @@ include!("../guest_image.rs");
 fn main() {
     let args =
         BuildArgs { rustflags: GUEST_CODEGEN.map(String::from).to_vec(), ..Default::default() };
+    check_guest_lock("../guest");
     build_program_with_args("../guest", args.clone());
     check_guest_image(&guest_elf("../guest", &args));
 }

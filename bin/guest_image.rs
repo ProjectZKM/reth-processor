@@ -40,3 +40,25 @@ fn check_guest_image(elf: &std::path::Path) {
          the zkVM's table over the image would double in every shard"
     );
 }
+
+/// Fails the build unless the lock file of the guest at `program_dir` holds exactly one
+/// `zkm-zkvm` and one `zkm-lib`.
+///
+/// The guest's manifest patches both crates to one revision of Ziren. A dependency that
+/// reaches Ziren through a source the patch does not cover would put a second copy of the
+/// crate into the guest, from another revision: a second allocator and entry point, or
+/// precompile wrappers that do not match the syscalls of the first.
+fn check_guest_lock(program_dir: &str) {
+    let path = std::path::Path::new(program_dir).join("Cargo.lock");
+    let lock = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("the guest's lock file {}: {e}", path.display()));
+    for name in ["zkm-zkvm", "zkm-lib"] {
+        let entry = format!("name = \"{name}\"");
+        let copies = lock.lines().filter(|line| *line == entry).count();
+        assert!(
+            copies == 1,
+            "{} holds {copies} packages named {name}: the guest must have exactly one",
+            path.display()
+        );
+    }
+}
