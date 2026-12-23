@@ -11,6 +11,28 @@ lto = "fat"
 embed-bitcode = true
 debug = true
 
+# The arkworks crates are the BLS12-381 code that revm-precompile falls back
+# to; the guest runs its own precompiles in their place, so the code stays in
+# the program but is not on any path that a block spends time in. Built for
+# size it leaves the program image about 51,000 words smaller at no cost in
+# cycles. The zkVM proves a table over the image in every shard, padded to a
+# power of two: the host's build scripts fail when the image passes 2^20
+# words (bin/guest_image.rs).
+[profile.release.package.ark-ff]
+opt-level = "z"
+
+[profile.release.package.ark-ec]
+opt-level = "z"
+
+[profile.release.package.ark-bls12-381]
+opt-level = "z"
+
+[profile.release.package.ark-serialize]
+opt-level = "z"
+
+[profile.release.package.ark-poly]
+opt-level = "z"
+
 [dependencies]
 bincode = "1.3.3"
 
