@@ -60,11 +60,14 @@ impl<const W: usize, const N: usize> Memo<W, N> {
     }
 
     /// The digest the memo holds for exactly this key, or else `hash()`,
-    /// which the memo then holds in place of the entry's earlier key.
+    /// which the memo then holds in place of the entry's earlier key.  The
+    /// keys are compared word by word in line (the array comparison is a
+    /// `memcmp` call).
     #[inline]
     pub(crate) fn digest(&mut self, key: [u32; W], hash: impl FnOnce() -> B256) -> B256 {
         let entry = &mut self.entries[Self::index(&key)];
-        if entry.used != 0 && entry.key == key {
+        let differing = entry.key.iter().zip(&key).fold(0, |bits, (a, b)| bits | (a ^ b));
+        if entry.used != 0 && differing == 0 {
             return entry.digest;
         }
         let digest = hash();
