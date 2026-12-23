@@ -149,8 +149,22 @@ where
             requests_hash: input.current_block.header().requests_hash(),
         };
 
+        discard(state);
+        discard(executor_outcome);
+
         Ok((header, parent_state_root))
     }
+}
+
+/// Ends the life of a value the block no longer needs.  In the zkVM the guest
+/// stops right after the block, so walking a trie or a map to free it is work
+/// nobody uses and the value is left as it is; on a host it is dropped.
+#[inline]
+fn discard<T>(value: T) {
+    #[cfg(target_os = "zkvm")]
+    core::mem::forget(value);
+    #[cfg(not(target_os = "zkvm"))]
+    drop(value);
 }
 
 impl EthClientExecutor {
