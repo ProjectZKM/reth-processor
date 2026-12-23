@@ -6,7 +6,6 @@
 //! configuring the custom CustomEvmConfig precompiles and instructions.
 
 use alloy_evm::{precompiles::PrecompilesMap, EthEvm};
-use kzg_rs::KzgSettings;
 use reth_evm::{eth::EthEvmBuilder, Database, EvmEnv, EvmFactory};
 use revm::{
     bytecode::opcode::OpCode,
@@ -172,8 +171,7 @@ impl Debug for CustomCrypto {
 
 impl Default for CustomCrypto {
     fn default() -> Self {
-        let settings = KzgSettings::load_trusted_setup_file().unwrap();
-        Self { kzg: crate::precompiles::KzgVerifier::new(&settings) }
+        Self { kzg: crate::precompiles::KzgVerifier::new() }
     }
 }
 
