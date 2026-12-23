@@ -181,14 +181,15 @@ extern "C" {
 /// cycles per opcode against nine compiled (~3 M opcodes walked per mainnet
 /// block).
 ///
+/// The two asserts and the zeroed table are what the assembly walk requires:
+/// `padded[len..len + 33]` zero and `⌈len/8⌉` zeroed table bytes.
+///
 /// # Panics
 /// Panics if the padding is missing or not zero.
 fn jump_table(padded: &[u8], len: usize) -> Vec<u8> {
     assert!(len + RawCode::PADDING <= padded.len());
     assert!(padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0), "code padding is not zero");
     let mut table = vec![0u8; len.div_ceil(8)];
-    // SAFETY: `padded[len..len + 33]` is zero and `table` holds `⌈len/8⌉`
-    // zeroed bytes, as the walk requires.
     #[cfg(target_os = "zkvm")]
     unsafe {
         reth_jumpdest_scan(padded.as_ptr(), len, table.as_mut_ptr())
