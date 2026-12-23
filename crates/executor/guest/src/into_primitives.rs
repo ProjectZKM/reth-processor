@@ -341,3 +341,152 @@ mod bloom_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod post_execution_tests {
+    use alloy_consensus::{
+        proofs::calculate_receipt_root, Block, Header, ReceiptWithBloom, TxType,
+    };
+    use alloy_primitives::{Address, Bloom, Bytes, Log, B256};
+    use reth_chainspec::{EthereumHardforks, MAINNET};
+    use reth_errors::ConsensusError;
+    use reth_ethereum_primitives::{EthPrimitives, Receipt};
+    use reth_execution_types::BlockExecutionOutput;
+    use reth_primitives_traits::RecoveredBlock;
+
+    use super::BlockValidator;
+
+    type EthBlock = <EthPrimitives as reth_primitives_traits::NodePrimitives>::Block;
+
+    /// Three receipts with logs, and two requests.
+    fn output() -> BlockExecutionOutput<Receipt> {
+        let log = |byte: u8, topics: usize| {
+            Log::new_unchecked(
+                Address::repeat_byte(byte),
+                (0..topics).map(|i| B256::repeat_byte(byte + i as u8)).collect(),
+                Bytes::from(vec![byte; 5]),
+            )
+        };
+        let receipt = |success, cumulative_gas_used, logs| Receipt {
+            tx_type: TxType::Eip1559,
+            success,
+            cumulative_gas_used,
+            logs,
+        };
+        let mut requests = alloy_evm::block::BlockExecutionResult::<Receipt>::default().requests;
+        requests.push_request_with_type(0u8, vec![0x11; 192]);
+        requests.push_request_with_type(1u8, vec![0x22; 76]);
+        BlockExecutionOutput {
+            result: alloy_evm::block::BlockExecutionResult {
+                receipts: vec![
+                    receipt(true, 21_000, vec![]),
+                    receipt(true, 90_000, vec![log(1, 3), log(2, 0)]),
+                    receipt(false, 150_000, vec![log(1, 3), log(7, 4)]),
+                ],
+                requests,
+                gas_used: 150_000,
+                blob_gas_used: 0,
+            },
+            state: Default::default(),
+        }
+    }
+
+    /// A header after Prague on mainnet that the receipts and requests of `output` match.
+    fn header(output: &BlockExecutionOutput<Receipt>) -> Header {
+        let receipts = &output.result.receipts;
+        let with_bloom = receipts
+            .iter()
+            .map(|r| ReceiptWithBloom::new(r, alloy_primitives::logs_bloom(&r.logs)))
+            .collect::<Vec<_>>();
+        Header {
+            number: 23_000_000,
+            timestamp: 1_760_000_000,
+            gas_used: 150_000,
+            receipts_root: calculate_receipt_root(&with_bloom),
+            logs_bloom: with_bloom.iter().fold(Bloom::ZERO, |bloom, r| bloom | r.logs_bloom),
+            requests_hash: Some(output.result.requests.requests_hash()),
+            ..Default::default()
+        }
+    }
+
+    /// The result of the guest's validation, after checking that reth's function returns
+    /// the same result for the same block and output.
+    fn validate(
+        header: Header,
+        output: &BlockExecutionOutput<Receipt>,
+    ) -> Result<Option<Bloom>, ConsensusError> {
+        let block = RecoveredBlock::new_unhashed(EthBlock::new(header, Default::default()), vec![]);
+        let ours = EthPrimitives::validate_block_post_execution(&block, MAINNET.clone(), output);
+        let reth = reth_ethereum_consensus::validate_block_post_execution(
+            &block,
+            &MAINNET.clone(),
+            &output.result.receipts,
+            &output.result.requests,
+        );
+        assert_eq!(ours.clone().map(|_| ()), reth);
+        ours
+    }
+
+    #[test]
+    fn a_matching_block_passes_with_its_bloom() {
+        let output = output();
+        let header = header(&output);
+        assert!(MAINNET.is_prague_active_at_timestamp(header.timestamp));
+        assert_ne!(header.logs_bloom, Bloom::ZERO);
+        let no_requests = alloy_evm::block::BlockExecutionResult::<Receipt>::default().requests;
+        assert_ne!(header.requests_hash, Some(no_requests.requests_hash()));
+        assert_eq!(validate(header.clone(), &output), Ok(Some(header.logs_bloom)));
+    }
+
+    #[test]
+    fn each_violated_check_gives_the_error_of_reth() {
+        let output = output();
+        let good = header(&output);
+
+        let mut header = good.clone();
+        header.gas_used += 1;
+        assert!(matches!(validate(header, &output), Err(ConsensusError::BlockGasUsed { .. })));
+
+        let mut header = good.clone();
+        header.receipts_root.0[31] ^= 1;
+        assert!(matches!(validate(header, &output), Err(ConsensusError::BodyReceiptRootDiff(_))));
+
+        let mut header = good.clone();
+        header.logs_bloom.0[100] ^= 0x10;
+        assert!(matches!(validate(header, &output), Err(ConsensusError::BodyBloomLogDiff(_))));
+
+        let mut header = good.clone();
+        header.requests_hash = Some(B256::repeat_byte(9));
+        assert!(matches!(validate(header, &output), Err(ConsensusError::BodyRequestsHashDiff(_))));
+
+        let mut header = good.clone();
+        header.requests_hash = None;
+        assert!(matches!(validate(header, &output), Err(ConsensusError::RequestsHashMissing)));
+
+        let mut header = good.clone();
+        header.logs_bloom.0[100] ^= 0x10;
+        header.requests_hash = Some(B256::repeat_byte(9));
+        assert!(matches!(validate(header, &output), Err(ConsensusError::BodyBloomLogDiff(_))));
+
+        let mut changed = output.clone();
+        changed.result.requests.push_request_with_type(2u8, vec![0x33; 96]);
+        assert!(matches!(
+            validate(good.clone(), &changed),
+            Err(ConsensusError::BodyRequestsHashDiff(_))
+        ));
+        changed.result.requests = Default::default();
+        assert!(matches!(
+            validate(good.clone(), &changed),
+            Err(ConsensusError::BodyRequestsHashDiff(_))
+        ));
+
+        let mut output = output;
+        output.result.receipts[1].logs[0].data.topics_mut_unchecked()[2].0[0] ^= 1;
+        assert!(matches!(
+            validate(good.clone(), &output),
+            Err(ConsensusError::BodyReceiptRootDiff(_))
+        ));
+        output.result.receipts[2].cumulative_gas_used -= 1;
+        assert!(matches!(validate(good, &output), Err(ConsensusError::BlockGasUsed { .. })));
+    }
+}
