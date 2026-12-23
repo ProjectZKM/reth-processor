@@ -8,31 +8,99 @@
 //! avoids it (block 25955640: 17,311 of its 22,298 address and slot hashes were
 //! repeats).
 //!
-//! The memo only ever holds digests this execution computed itself, so a hit
-//! returns exactly what a fresh keccak would.  Off the zkVM the functions hash
-//! directly: the host runs one block after another in one process, where a
-//! per-thread memo would only grow.
+//! The memo is a direct-mapped table per key kind: a key has one entry it can
+//! be in, and a key that maps to an occupied entry replaces what is there.  A
+//! probe is a few dozen instructions whatever the keys are (a general hash
+//! map hashes the key with 64-bit arithmetic and grows by rehashing, which
+//! on the 32-bit guest cost more than the keccak instructions it saved), and
+//! a block made of colliding keys loses only the saving.  An entry holds the
+//! whole key next to the digest and a hit compares all of it, so the memo
+//! returns a digest only for the key that digest was computed from.
+//!
+//! Off the zkVM the functions hash directly: the host runs one block after
+//! another in one process, and a hash is cheap there.
 
 use alloy_primitives::{keccak256, Address, B256};
 use reth_trie::KeyHasher;
+
+/// One key of `W` 32-bit words and its digest; `used == 0` marks an entry
+/// that holds nothing.
+#[derive(Clone, Copy)]
+struct Entry<const W: usize> {
+    used: u32,
+    key: [u32; W],
+    digest: B256,
+}
+
+/// A direct-mapped memo of `N` entries, `N` a power of two, for keys of `W`
+/// 32-bit words.
+pub(crate) struct Memo<const W: usize, const N: usize> {
+    entries: [Entry<W>; N],
+}
+
+impl<const W: usize, const N: usize> Memo<W, N> {
+    /// An empty memo.  All of its bytes are zero, so a static one takes no
+    /// room in a program image.
+    pub(crate) const fn new() -> Self {
+        assert!(N.is_power_of_two() && W >= 4);
+        Self { entries: [Entry { used: 0, key: [0; W], digest: B256::ZERO }; N] }
+    }
+
+    /// The entry of a key, from its last word, its first word and the two
+    /// in the middle: a key that is a small number has it in the last word,
+    /// and an address or a digest is spread over all of them.
+    #[inline]
+    fn index(key: &[u32; W]) -> usize {
+        const MIX: u32 = 0x9E37_79B1;
+        let mut h = key[W - 1];
+        h = h.wrapping_mul(MIX) ^ key[0];
+        h = h.wrapping_mul(MIX) ^ key[W / 2];
+        h = h.wrapping_mul(MIX) ^ key[W / 2 - 1];
+        (h.wrapping_mul(MIX) >> 16) as usize & (N - 1)
+    }
+
+    /// The digest the memo holds for exactly this key, or else `hash()`,
+    /// which the memo then holds in place of the entry's earlier key.
+    #[inline]
+    pub(crate) fn digest(&mut self, key: [u32; W], hash: impl FnOnce() -> B256) -> B256 {
+        let entry = &mut self.entries[Self::index(&key)];
+        if entry.used != 0 && entry.key == key {
+            return entry.digest;
+        }
+        let digest = hash();
+        *entry = Entry { used: 1, key, digest };
+        digest
+    }
+}
+
+/// The bytes of a key as 32-bit words.
+#[inline]
+fn words<const W: usize>(bytes: &[u8]) -> [u32; W] {
+    assert!(bytes.len() == 4 * W);
+    core::array::from_fn(|i| {
+        u32::from_ne_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]])
+    })
+}
 
 #[cfg(target_os = "zkvm")]
 mod memo {
     use std::cell::RefCell;
 
-    use alloy_primitives::{keccak256, map::HashMap, Address, B256};
+    use alloy_primitives::{keccak256, Address, B256};
+
+    use super::{words, Memo};
 
     thread_local! {
-        static ADDRESSES: RefCell<HashMap<Address, B256>> = RefCell::new(HashMap::default());
-        static SLOTS: RefCell<HashMap<B256, B256>> = RefCell::new(HashMap::default());
+        static ADDRESSES: RefCell<Memo<5, 4096>> = const { RefCell::new(Memo::new()) };
+        static SLOTS: RefCell<Memo<8, 8192>> = const { RefCell::new(Memo::new()) };
     }
 
     pub(super) fn address(address: Address) -> B256 {
-        ADDRESSES.with(|m| *m.borrow_mut().entry(address).or_insert_with(|| keccak256(address)))
+        ADDRESSES.with(|m| m.borrow_mut().digest(words(address.as_slice()), || keccak256(address)))
     }
 
     pub(super) fn slot(slot: B256) -> B256 {
-        SLOTS.with(|m| *m.borrow_mut().entry(slot).or_insert_with(|| keccak256(slot)))
+        SLOTS.with(|m| m.borrow_mut().digest(words(slot.as_slice()), || keccak256(slot)))
     }
 }
 
@@ -67,6 +135,71 @@ impl KeyHasher for MemoKeyHasher {
             20 => hashed_address(Address::from_slice(bytes)),
             32 => hashed_slot(B256::from_slice(bytes)),
             _ => keccak256(bytes),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::{keccak256, B256};
+
+    use super::{words, Memo};
+
+    /// Keys drawn from a pool larger than the memo, so that they repeat and
+    /// replace each other, a third of them equal in the four words the entry
+    /// is chosen from: every digest returned is the keccak of the key, and a
+    /// key that differs from the entry's in any one bit is hashed.
+    #[test]
+    fn digests_are_those_of_a_direct_hash_under_repeats_and_replacements() {
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let pool: Vec<B256> = (0..48)
+            .map(|i| {
+                let mut key = [0u8; 32];
+                for chunk in key.chunks_mut(8) {
+                    chunk.copy_from_slice(&next().to_be_bytes());
+                }
+                if i % 3 == 0 {
+                    for at in [0, 12, 16, 28] {
+                        key[at..at + 4].copy_from_slice(&[9, 9, 9, 9]);
+                    }
+                }
+                B256::from(key)
+            })
+            .collect();
+        let mut memo = Box::new(Memo::<8, 16>::new());
+        let (mut hits, mut hashed) = (0u32, 0u32);
+        for _ in 0..20_000 {
+            let key = pool[next() as usize % pool.len()];
+            let mut called = false;
+            let digest = memo.digest(words(key.as_slice()), || {
+                called = true;
+                keccak256(key)
+            });
+            assert_eq!(digest, keccak256(key));
+            hits += !called as u32;
+            hashed += called as u32;
+        }
+        assert!(hits > 1000 && hashed > 1000, "{hits} hits, {hashed} hashed");
+
+        let base = pool[0];
+        for bit in 0..256 {
+            let mut memo = Box::new(Memo::<8, 1>::new());
+            memo.digest(words(base.as_slice()), || keccak256(base));
+            let mut other = base;
+            other.0[bit / 8] ^= 1 << (bit % 8);
+            let mut called = false;
+            let digest = memo.digest(words(other.as_slice()), || {
+                called = true;
+                keccak256(other)
+            });
+            assert!(called, "bit {bit}");
+            assert_eq!(digest, keccak256(other));
         }
     }
 }
