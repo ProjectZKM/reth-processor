@@ -1,0 +1,42 @@
+/// The largest program image the guest may have, in words: the zkVM proves a table with one
+/// row for every word of the image in every shard of every block, padded to a power of two,
+/// so the first word over this limit doubles that table.
+const GUEST_IMAGE_WORDS: usize = 1 << 20;
+
+/// The ELF that `zkm_build` builds from the program at `program_dir` with `args`.
+#[allow(dead_code)]
+fn guest_elf(program_dir: &str, args: &zkm_build::BuildArgs) -> std::path::PathBuf {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .manifest_path(std::path::Path::new(program_dir).join("Cargo.toml"))
+        .exec()
+        .expect("cargo metadata of the guest");
+    let paths = zkm_build::generate_elf_paths(&metadata, Some(args)).expect("the guest's ELF");
+    let [(_, elf)] = paths.as_slice() else { panic!("the guest has one binary: {paths:?}") };
+    elf.clone().into_std_path_buf()
+}
+
+/// Fails the build when the program image of the guest at `elf` has more than
+/// [`GUEST_IMAGE_WORDS`] words, and prints the room that is left.
+///
+/// The image is counted by the zkVM's loader itself, so it holds every word of every loaded
+/// segment up to its size in memory, the zero words that are not in the file included. A
+/// build that skips the guest (clippy) and leaves no ELF is not checked.
+fn check_guest_image(elf: &std::path::Path) {
+    let Ok(bytes) = std::fs::read(elf) else {
+        println!("cargo:warning=no guest ELF at {}: program image not checked", elf.display());
+        return;
+    };
+    let program = zkm_core_executor::Program::from(&bytes).expect("the guest ELF loads");
+    let words = program.image.len();
+    let instructions = program.instructions.len();
+    let used = 100.0 * words as f64 / GUEST_IMAGE_WORDS as f64;
+    println!(
+        "cargo:warning=guest program image: {words} words ({instructions} instructions), \
+         {used:.1}% of the limit of {GUEST_IMAGE_WORDS}"
+    );
+    assert!(
+        words <= GUEST_IMAGE_WORDS,
+        "the guest's program image has {words} words, over the limit of {GUEST_IMAGE_WORDS}: \
+         the zkVM's table over the image would double in every shard"
+    );
+}

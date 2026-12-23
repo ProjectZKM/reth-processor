@@ -2529,6 +2529,7 @@ dependencies = [
  "alloy-transport-ws",
  "base64 0.22.1",
  "bincode",
+ "cargo_metadata",
  "clap",
  "dotenv",
  "eyre",
@@ -2553,6 +2554,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zkm-build",
+ "zkm-core-executor",
  "zkm-cuda",
  "zkm-prover",
  "zkm-sdk",
@@ -3200,6 +3202,7 @@ dependencies = [
  "alloy-network",
  "alloy-primitives",
  "alloy-provider",
+ "cargo_metadata",
  "clap",
  "dotenv",
  "eyre",
@@ -3217,6 +3220,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zkm-build",
+ "zkm-core-executor",
  "zkm-sdk",
 ]
 
