@@ -9,6 +9,11 @@
 // 0x00, so a cursor that reaches one of them stays on it.  Three opcodes are
 // stepped over between two tests of the last span: 4 1/3 instructions per
 // opcode against 6 with a JUMPDEST test and an end test for every opcode.
+// After a JUMPDEST or a zero the walk tests the span of the next opcode alone,
+// and it steps over a run of zeros in a loop of its own, so code made of the
+// two opcodes costs no more than with a test for every opcode: 5 instructions
+// for a zero in a run and 19 for a JUMPDEST in a run, where going back to
+// three opcodes a test cost 19 and 27.
 // A push at the end of the code carries the cursor at most to `len + 32`,
 // which is a zero byte of the padding; a zero at or past `len` ends the walk.
 	.section .rodata.reth_jumpdest_span,"a",@progbits
@@ -52,6 +57,7 @@ reth_jumpdest_scan:
 	lbu	$14, 0($14)
 	addu	$12, $12, $14
 	lbu	$13, 0($12)
+.Lreth_jumpdest_last:
 	addu	$14, $10, $13
 	lbu	$14, 0($14)
 	addu	$12, $12, $14
@@ -70,14 +76,19 @@ reth_jumpdest_scan:
 	or	$24, $24, $25
 	sb	$24, 0($15)
 	addiu	$12, $12, 1
-	b	.Lreth_jumpdest_loop
+	b	.Lreth_jumpdest_last
 	lbu	$13, 0($12)
 .Lreth_jumpdest_zero:
 	# $1 is set when the zero is inside the code
 	beqz	$1, .Lreth_jumpdest_done
 	addiu	$12, $12, 1
-	b	.Lreth_jumpdest_loop
+.Lreth_jumpdest_zeros:
+	# the cursor is after a zero inside the code, so at most at `len`
 	lbu	$13, 0($12)
+	bnez	$13, .Lreth_jumpdest_last
+	sltu	$1, $12, $9
+	bnez	$1, .Lreth_jumpdest_zeros
+	addiu	$12, $12, 1
 .Lreth_jumpdest_done:
 	jr	$ra
 	nop
