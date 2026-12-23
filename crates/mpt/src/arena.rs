@@ -494,6 +494,10 @@ impl ArenaTrie {
     }
 
     /// Decode one node item into the arena.
+    ///
+    /// In the loop over the children of a branch the cursors of the node and of
+    /// the stream are locals; they go back to `rest` and `s` only around the call
+    /// for a child of another shape than absent or digest.
     fn decode_item(
         &mut self,
         header: alloy_rlp::Header,
@@ -544,9 +548,6 @@ impl ArenaTrie {
         let mut children = [NONE; 16];
         children[0] = self.common_child(h0, p0, w0, s)?;
         children[1] = self.common_child(h1, p1, w1, s)?;
-        // The cursors of the node and of the stream are locals in this loop
-        // and go back to `rest` and `s` only around the call for a child of
-        // another shape.
         let base = self.stream.as_ptr() as usize;
         let tags = s.buf;
         let mut pos = s.pos;
