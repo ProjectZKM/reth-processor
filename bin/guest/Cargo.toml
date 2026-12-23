@@ -22,7 +22,7 @@ zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571c
 # zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
 
 # 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips
-revm-interpreter = { version = "29.0.1", default-features = false, features = ["u256-sys", "fast-loop"] }
+revm-interpreter = { version = "29.0.1", default-features = false, features = ["u256-sys", "fast-loop", "keccak-memo"] }
 
 # Statically turns off logging
 log = { version = "0.4", features = ["max_level_off", "release_max_level_off"] }
