@@ -30,18 +30,18 @@ tracing = { version = "0.1", features = ["max_level_off", "release_max_level_off
 
 [patch.crates-io]
 ruint = { git = "https://github.com/ziren-patches/ruint", branch = "patch-1.17.0" }
-revm = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-bytecode = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-context = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-context-interface = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-database = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-database-interface = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-handler = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-inspector = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-interpreter = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-precompile = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-primitives = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-state = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
+revm = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-bytecode = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-context = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-context-interface = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-database = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-database-interface = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-handler = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-inspector = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-interpreter = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-precompile = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-primitives = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
+revm-state = { git = "https://github.com/ziren-patches/revm", branch = "perf/fast-loop" }
 # Precompile patches, and the revm workspace with its 32-bit interpreter
 # fast paths (gas, stack exchange, memory words), cheaper jumps (JUMPDEST
 # folded into the jump, PUSH2 + JUMP / JUMPI run as one instruction) and the
@@ -52,13 +52,12 @@ k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-p256-0.13.2" }
 alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", package = "alloy-primitives", branch = "patch-alloy-primitives-1.4.1-hasher" }
 
-# The guest's zkvm crates come from the canonical Ziren checkout next to this
-# repo, the same way the GPU prover consumes it; check out Ziren main, the
-# version the lock file is resolved against.  Every zkm-zkvm / zkm-lib in the graph
-# (the precompile patches declare their own, unbranched, and cargo cannot
-# redirect a git source to another branch of the same URL) resolves to this
-# one source, so there is exactly one global allocator and the word-wise
-# memcmp / zero-copy keccak reach every caller.
+# The guest's zkvm crates come from Ziren's branch perf/keccak256-writer, at
+# the commit in Cargo.lock.  Every zkm-zkvm / zkm-lib in the graph (the
+# precompile patches declare their own, unbranched) resolves to this one
+# source, so there is exactly one global allocator and the word-wise memcmp /
+# zero-copy keccak reach every caller.  A patch must name another source than
+# the one it replaces, which the doubled slash in the URL provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
-zkm-lib = { path = "../../../Ziren/crates/zkvm/lib" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", branch = "perf/keccak256-writer" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", branch = "perf/keccak256-writer" }
