@@ -498,6 +498,11 @@ impl ArenaTrie {
     /// In the loop over the children of a branch the cursors of the node and of
     /// the stream are locals; they go back to `rest` and `s` only around the call
     /// for a child of another shape than absent or digest.
+    ///
+    /// The 16 child slots of a branch start uninitialized: the first two are
+    /// written before the loop and every pass of the loop writes its slot or
+    /// returns the error, so all 16 are written where they are read.  Filling
+    /// them with `NONE` first was a `memset` call per branch.
     fn decode_item(
         &mut self,
         header: alloy_rlp::Header,
@@ -545,9 +550,9 @@ impl ArenaTrie {
         // stream entry is itself a digest, are handled here without the
         // generic item split and the two calls behind it: they are ~95% of
         // the ~160 K branch children of a reth block.
-        let mut children = [NONE; 16];
-        children[0] = self.common_child(h0, p0, w0, s)?;
-        children[1] = self.common_child(h1, p1, w1, s)?;
+        let mut children = [const { mem::MaybeUninit::<NodeId>::uninit() }; 16];
+        children[0].write(self.common_child(h0, p0, w0, s)?);
+        children[1].write(self.common_child(h1, p1, w1, s)?);
         let base = self.stream.as_ptr() as usize;
         let tags = s.buf;
         let mut pos = s.pos;
@@ -555,6 +560,7 @@ impl ArenaTrie {
         for slot in children[2..].iter_mut() {
             match items.first() {
                 Some(&alloy_rlp::EMPTY_STRING_CODE) => {
+                    slot.write(NONE);
                     items = &items[1..];
                 }
                 Some(&DIGEST_STRING_CODE)
@@ -562,13 +568,13 @@ impl ArenaTrie {
                 {
                     pos += 1;
                     let off = items.as_ptr() as usize + 1 - base;
-                    *slot = DIGEST_BIT | off as NodeId;
+                    slot.write(DIGEST_BIT | off as NodeId);
                     items = &items[33..];
                 }
                 _ => {
                     s.pos = pos;
                     let (h, item, whole) = take_item(&mut items)?;
-                    *slot = self.child(h, item, whole, s)?;
+                    slot.write(self.child(h, item, whole, s)?);
                     pos = s.pos;
                 }
             }
@@ -582,6 +588,7 @@ impl ArenaTrie {
         if !rest.is_empty() {
             return Err(alloy_rlp::Error::UnexpectedLength.into());
         }
+        let children = unsafe { children.map(|child| child.assume_init()) };
         Ok(self.push(Node::Branch(children), Some(r)))
     }
 
