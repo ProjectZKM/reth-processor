@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
-use alloy_consensus::{Block, BlockHeader, Header, TxEnvelope};
+use alloy_consensus::{
+    proofs::calculate_receipt_root, Block, BlockHeader, Header, ReceiptWithBloom, TxEnvelope,
+    TxReceipt,
+};
 use alloy_network::{Ethereum, Network};
-use alloy_primitives::Bloom;
+use alloy_primitives::{Bloom, BloomInput, Log};
 use reth_chainspec::{ChainSpec, EthChainSpec, EthereumHardforks, NamedChain};
 use reth_consensus::HeaderValidator;
 use reth_consensus_common::validation::validate_body_against_header;
@@ -10,7 +13,11 @@ use reth_errors::ConsensusError;
 use reth_ethereum_consensus::EthBeaconConsensus;
 use reth_ethereum_primitives::EthPrimitives;
 use reth_execution_types::BlockExecutionOutput;
-use reth_primitives_traits::{NodePrimitives, RecoveredBlock, SealedHeader};
+use reth_primitives_traits::{
+    receipt::gas_spent_by_transactions, GotExpected, NodePrimitives, RecoveredBlock, SealedHeader,
+};
+
+use crate::hashed_keys::{hashed_address, hashed_slot};
 
 pub trait IntoPrimitives<N: Network>: NodePrimitives {
     fn into_primitive_block(block: N::BlockResponse) -> Self::Block;
@@ -73,6 +80,25 @@ impl IntoInput for EthPrimitives {
     }
 }
 
+/// The bloom of `logs`, as [`alloy_primitives::logs_bloom`] computes it, with the
+/// keccak of every address and topic taken through the memo of trie keys
+/// ([`hashed_address`], [`hashed_slot`]).
+///
+/// A block's logs name the same few contracts and event signatures over and
+/// over, and the bloom hashes each of them once per log.  In the zkVM each
+/// hash is a keccak precompile call; the memo makes it one call per distinct
+/// address or topic of the block.
+pub fn logs_bloom<'a>(logs: impl IntoIterator<Item = &'a Log>) -> Bloom {
+    let mut bloom = Bloom::ZERO;
+    for log in logs {
+        bloom.accrue(BloomInput::Hash(hashed_address(log.address)));
+        for topic in log.topics() {
+            bloom.accrue(BloomInput::Hash(hashed_slot(*topic)));
+        }
+    }
+    bloom
+}
+
 impl BlockValidator<ChainSpec> for EthPrimitives {
     fn validate_header(
         header: &SealedHeader,
@@ -109,16 +135,58 @@ impl BlockValidator<ChainSpec> for EthPrimitives {
         chain_spec: Arc<ChainSpec>,
         execution_output: &BlockExecutionOutput<Self::Receipt>,
     ) -> Result<Option<Bloom>, ConsensusError> {
-        reth_ethereum_consensus::validate_block_post_execution(
-            block,
-            &chain_spec,
-            &execution_output.result.receipts,
-            &execution_output.result.requests,
-        )?;
-        // From Byzantium on, `verify_receipts` has compared the bloom of the
-        // receipts with the header's.
         let header = block.header();
-        Ok(chain_spec.is_byzantium_active_at_block(header.number()).then(|| header.logs_bloom()))
+        let receipts = &execution_output.result.receipts;
+        let requests = &execution_output.result.requests;
+        if !chain_spec.is_byzantium_active_at_block(header.number()) {
+            reth_ethereum_consensus::validate_block_post_execution(
+                block,
+                &chain_spec,
+                receipts,
+                requests,
+            )?;
+            return Ok(None);
+        }
+
+        let cumulative_gas_used =
+            receipts.last().map(|receipt| receipt.cumulative_gas_used()).unwrap_or(0);
+        if header.gas_used() != cumulative_gas_used {
+            return Err(ConsensusError::BlockGasUsed {
+                gas: GotExpected { got: cumulative_gas_used, expected: header.gas_used() },
+                gas_spent_by_tx: gas_spent_by_transactions(receipts),
+            });
+        }
+
+        let receipts_with_bloom = receipts
+            .iter()
+            .map(|receipt| ReceiptWithBloom::new(receipt, logs_bloom(receipt.logs())))
+            .collect::<Vec<_>>();
+        let receipts_root = calculate_receipt_root(&receipts_with_bloom);
+        if receipts_root != header.receipts_root() {
+            return Err(ConsensusError::BodyReceiptRootDiff(
+                GotExpected { got: receipts_root, expected: header.receipts_root() }.into(),
+            ));
+        }
+        let bloom = receipts_with_bloom.iter().fold(Bloom::ZERO, |bloom, r| bloom | r.logs_bloom);
+        if bloom != header.logs_bloom() {
+            return Err(ConsensusError::BodyBloomLogDiff(
+                GotExpected { got: bloom, expected: header.logs_bloom() }.into(),
+            ));
+        }
+
+        if chain_spec.is_prague_active_at_timestamp(header.timestamp()) {
+            let Some(header_requests_hash) = header.requests_hash() else {
+                return Err(ConsensusError::RequestsHashMissing);
+            };
+            let requests_hash = requests.requests_hash();
+            if requests_hash != header_requests_hash {
+                return Err(ConsensusError::BodyRequestsHashDiff(
+                    GotExpected::new(requests_hash, header_requests_hash).into(),
+                ));
+            }
+        }
+
+        Ok(Some(bloom))
     }
 }
 
@@ -228,5 +296,48 @@ fn handle_custom_chains(
             }
         }
         _ => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod bloom_tests {
+    use alloy_primitives::{Address, Bytes, Log, B256};
+
+    /// Logs with zero to four topics that repeat a few addresses and topics:
+    /// the bloom from the hashes of the key memo is the bloom alloy computes
+    /// from the logs, for every prefix of the list.
+    #[test]
+    fn logs_bloom_is_the_bloom_alloy_computes() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut word = || {
+            let mut word = [0u8; 32];
+            for chunk in word.chunks_mut(8) {
+                chunk.copy_from_slice(&next().to_be_bytes());
+            }
+            B256::from(word)
+        };
+        let addresses: Vec<Address> = (0..5).map(|_| Address::from_word(word())).collect();
+        let topics: Vec<B256> = (0..7).map(|_| word()).collect();
+        let logs: Vec<Log> = (0..200)
+            .map(|_| {
+                let address = addresses[next() as usize % addresses.len()];
+                let count = next() as usize % 5;
+                let topics = (0..count).map(|_| topics[next() as usize % topics.len()]).collect();
+                Log::new_unchecked(address, topics, Bytes::new())
+            })
+            .collect();
+        for end in [0, 1, 2, 17, 200] {
+            assert_eq!(
+                super::logs_bloom(&logs[..end]),
+                alloy_primitives::logs_bloom(&logs[..end]),
+                "{end} logs"
+            );
+        }
     }
 }
