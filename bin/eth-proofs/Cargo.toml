@@ -35,6 +35,7 @@ provider.workspace = true
 zkm-sdk.workspace = true
 zkm-cuda.workspace = true
 zkm-prover.workspace = true
+zkm-core-executor.workspace = true
 
 # alloy
 alloy-chains.workspace = true
