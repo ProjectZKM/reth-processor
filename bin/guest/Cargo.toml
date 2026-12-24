@@ -16,7 +16,7 @@ debug = true
 # the program but is not on any path that a block spends time in. Built for
 # size it leaves the program image about 51,000 words smaller at no cost in
 # cycles. The zkVM proves a table over the image in every shard, padded to a
-# power of two: the host's build scripts fail when the image passes 2^20
+# power of two: the host's build scripts warn when the image passes 2^20
 # words (bin/guest_image.rs).
 [profile.release.package.ark-ff]
 opt-level = "z"

@@ -1,6 +1,6 @@
-/// The largest program image the guest may have, in words: the zkVM proves a table with one
-/// row for every word of the image in every shard of every block, padded to a power of two,
-/// so the first word over this limit doubles that table.
+/// The largest program image the guest should have, in words: the zkVM proves a table with
+/// one row for every word of the image in every shard of every block, padded to a power of
+/// two, so the first word over this limit doubles that table.
 const GUEST_IMAGE_WORDS: usize = 1 << 20;
 
 /// The ELF that `zkm_build` builds from the program at `program_dir` with `args`.
@@ -15,8 +15,9 @@ fn guest_elf(program_dir: &str, args: &zkm_build::BuildArgs) -> std::path::PathB
     elf.clone().into_std_path_buf()
 }
 
-/// Fails the build when the program image of the guest at `elf` has more than
-/// [`GUEST_IMAGE_WORDS`] words, and prints the room that is left.
+/// Prints how much of [`GUEST_IMAGE_WORDS`] the program image of the guest at `elf` takes,
+/// and a warning when it has more words than that. A larger guest is slower to prove, not
+/// wrong, so the build goes on.
 ///
 /// The image is counted by the zkVM's loader itself, so it holds every word of every loaded
 /// segment up to its size in memory, the zero words that are not in the file included. A
@@ -34,11 +35,12 @@ fn check_guest_image(elf: &std::path::Path) {
         "cargo:warning=guest program image: {words} words ({instructions} instructions), \
          {used:.1}% of the limit of {GUEST_IMAGE_WORDS}"
     );
-    assert!(
-        words <= GUEST_IMAGE_WORDS,
-        "the guest's program image has {words} words, over the limit of {GUEST_IMAGE_WORDS}: \
-         the zkVM's table over the image would double in every shard"
-    );
+    if words > GUEST_IMAGE_WORDS {
+        println!(
+            "cargo:warning=the guest's program image has {words} words, over the limit of \
+             {GUEST_IMAGE_WORDS}: the zkVM's table over the image doubles in every shard"
+        );
+    }
 }
 
 /// Fails the build unless the lock file of the guest at `program_dir` holds exactly one

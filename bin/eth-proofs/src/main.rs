@@ -533,13 +533,12 @@ fn exit_with_parent() -> eyre::Result<()> {
 }
 
 /// The largest program image the guest should have, in words: the limit that the build script
-/// enforces on the guest it builds (`bin/guest_image.rs`).
+/// warns about on the guest it builds (`bin/guest_image.rs`).
 const GUEST_IMAGE_WORDS: usize = 1 << 20;
 
 /// Logs the size of the program image of the guest `elf`, counted by the zkVM's loader, and
-/// warns when it is over [`GUEST_IMAGE_WORDS`]. A guest given at run time has not passed
-/// the build script's check; over the limit it proves the same statement, more slowly, so
-/// it is not refused here.
+/// warns when it is over [`GUEST_IMAGE_WORDS`]. Over the limit a guest proves the same
+/// statement, more slowly, so it is not refused.
 fn log_guest_image(elf: &[u8]) -> eyre::Result<()> {
     let program = zkm_core_executor::Program::from(elf)
         .map_err(|err| eyre::eyre!("the guest ELF does not load: {err}"))?;
