@@ -1,13 +1,21 @@
 use crate::state::State;
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eyre::eyre;
 use host_executor::ExecutionHooks;
+use reqwest::StatusCode;
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{policies::ExponentialBackoff, RetryTransientMiddleware};
 use tracing::{error, info};
 use zkm_sdk::{HashableKey, ZKMVerifyingKey};
+
+/// Time until a report that the API refused is sent again.
+const REFUSED_RETRY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub struct EthProofsClient {
@@ -35,62 +43,27 @@ impl EthProofsClient {
         self
     }
 
+    /// Sends the pending reports, the oldest first.
+    ///
+    /// A report that the API refuses for what it holds stays pending, but steps aside for
+    /// [`REFUSED_RETRY`], so that the reports after it are sent. After any other failure the
+    /// same report is sent again: an outage or a wrong token stops them all alike.
     pub fn start_reporter(&self) -> tokio::task::JoinHandle<()> {
         let this = self.clone();
         tokio::spawn(async move {
             let Some(state) = &this.state else {
                 return;
             };
+            let mut held: HashMap<u64, Instant> = HashMap::new();
             loop {
-                match state.pending() {
-                    Ok(pending) => {
-                        for (block, payload) in pending {
-                            let result = this
-                                .client
-                                .post(format!("{}/proofs/proved", this.endpoint))
-                                .header("Authorization", format!("Bearer {}", this.api_token))
-                                .json(&payload)
-                                .send()
-                                .await;
-                            match result {
-                                Ok(response) if response.status().is_success() => {
-                                    if let Err(err) = state.acknowledge(block) {
-                                        error!(block, %err, "report accepted but acknowledgment persistence failed");
-                                    } else {
-                                        info!(block, "durable EthProofs report acknowledged");
-                                    }
-                                }
-                                Ok(response)
-                                    if response.status() == reqwest::StatusCode::CONFLICT =>
-                                {
-                                    match this.already_published(block, &payload).await {
-                                        Ok(true) => {
-                                            if let Err(err) = state.acknowledge(block) {
-                                                error!(block, %err, "duplicate acknowledgment persistence failed");
-                                            } else {
-                                                info!(
-                                                    block,
-                                                    duplicate = true,
-                                                    "durable EthProofs report acknowledged"
-                                                );
-                                            }
-                                        }
-                                        Ok(false) => error!(
-                                            block,
-                                            "conflicting API proof differs; report remains pending"
-                                        ),
-                                        Err(err) => {
-                                            error!(block, %err, "duplicate proof lookup failed; report remains pending")
-                                        }
-                                    }
-                                }
-                                Ok(response) => {
-                                    error!(block, status = %response.status(), "EthProofs report remains pending")
-                                }
-                                Err(err) => error!(block, %err, "EthProofs report remains pending"),
-                            }
+                held.retain(|_, since| since.elapsed() < REFUSED_RETRY);
+                match state.pending(|block| held.contains_key(&block)) {
+                    Ok(Some((block, payload))) => {
+                        if this.report(state, block, &payload).await {
+                            held.insert(block, Instant::now());
                         }
                     }
+                    Ok(None) => {}
                     Err(err) => error!(%err, "reading persistent reporting outbox failed"),
                 }
                 tokio::select! {
@@ -99,6 +72,54 @@ impl EthProofsClient {
                 }
             }
         })
+    }
+
+    /// Sends one report and acknowledges it when the API has it. Returns whether the API
+    /// refused this report, as opposed to failing in a way that is not about the report.
+    async fn report(&self, state: &State, block: u64, payload: &serde_json::Value) -> bool {
+        let result = self
+            .client
+            .post(format!("{}/proofs/proved", self.endpoint))
+            .header("Authorization", format!("Bearer {}", self.api_token))
+            .json(payload)
+            .send()
+            .await;
+        let status = match result {
+            Ok(response) => response.status(),
+            Err(err) => {
+                error!(block, %err, "EthProofs report remains pending");
+                return false;
+            }
+        };
+        let duplicate = status == StatusCode::CONFLICT;
+        if duplicate {
+            match self.already_published(block, payload).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    error!(block, "conflicting API proof differs; report remains pending");
+                    return true;
+                }
+                Err(err) => {
+                    error!(block, %err, "duplicate proof lookup failed; report remains pending");
+                    return true;
+                }
+            }
+        } else if !status.is_success() {
+            error!(block, %status, "EthProofs report remains pending");
+            return matches!(
+                status,
+                StatusCode::BAD_REQUEST |
+                    StatusCode::PAYLOAD_TOO_LARGE |
+                    StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        match state.acknowledge(block) {
+            Ok(()) => info!(block, duplicate, "durable EthProofs report acknowledged"),
+            Err(err) => {
+                error!(block, %err, "report accepted but acknowledgment persistence failed")
+            }
+        }
+        false
     }
 
     /// A lost local acknowledgment can turn a successful retry into HTTP 409.
@@ -347,6 +368,78 @@ mod tests {
         }
     }
 
+    /// The head and the body of one request.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        loop {
+            let mut bytes = [0; 2048];
+            let n = socket.read(&mut bytes).await.unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&bytes[..n]);
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let body = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |length| length.parse::<usize>().unwrap());
+                if request.len() >= end + 4 + body {
+                    return String::from_utf8(request).unwrap();
+                }
+            }
+        }
+    }
+
+    /// The API calls block 10 a duplicate and then refuses the lookup, and block 11 invalid.
+    /// Block 12 is sent all the same, and the two refused reports stay pending.
+    #[tokio::test]
+    async fn a_refused_report_does_not_hold_up_the_next_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = Identity {
+            namespace: "test".into(),
+            tenant: "ethproofs".into(),
+            chain_id: 1,
+            cluster_id: 8,
+            elf_id: "elf".into(),
+            interval: 1,
+            residue: 0,
+        };
+        let state = Arc::new(State::open(root.path(), identity, Some(10)).unwrap());
+        for block in 10..13 {
+            let report = serde_json::json!({"block_number": block, "proof": ""});
+            state.commit(block, b"proof", b"values", report).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let client = EthProofsClient::new(8, endpoint, "test".into()).with_state(state.clone());
+        let reporter = client.start_reporter();
+        for (start, body, status) in [
+            ("POST /proofs/proved ", "\"block_number\":10", "409 Conflict"),
+            ("GET /proofs?block=10&", "", "400 Bad Request"),
+            ("POST /proofs/proved ", "\"block_number\":11", "400 Bad Request"),
+            ("POST /proofs/proved ", "\"block_number\":12", "200 OK"),
+        ] {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with(start) && request.contains(body), "{request}");
+            let answer =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.pending_count().unwrap() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.pending(|_| false).unwrap().unwrap().0, 10);
+        assert_eq!(state.pending(|block| block == 10).unwrap().unwrap().0, 11);
+        reporter.abort();
+    }
+
     #[tokio::test]
     async fn report_is_retained_until_http_success() {
         let root = tempfile::tempdir().unwrap();
@@ -384,26 +477,8 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut bytes = [0; 2048];
-                let n = socket.read(&mut bytes).await.unwrap();
-                request.extend_from_slice(&bytes[..n]);
-                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                    let length = headers
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length: "))
-                        .unwrap()
-                        .parse::<usize>()
-                        .unwrap();
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                assert!(n > 0);
-            }
-            assert!(String::from_utf8_lossy(&request).starts_with("POST /proofs/proved"));
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with("POST /proofs/proved"));
             assert_eq!(state.pending_count().unwrap(), 1);
             socket
                 .write_all(
