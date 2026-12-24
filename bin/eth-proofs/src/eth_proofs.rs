@@ -269,7 +269,7 @@ impl ExecutionHooks for EthProofsClient {
         block_number: u64,
         proof_bytes: &[u8],
         _public_values_bytes: &[u8],
-        _zkm_version: &str,
+        zkm_version: &str,
         vk: &ZKMVerifyingKey,
         cycles: u64,
         proving_duration: Duration,
@@ -287,6 +287,7 @@ impl ExecutionHooks for EthProofsClient {
             self.proved(proof_bytes, block_number, cycles, proving_duration.as_secs_f32(), vk)
                 .await;
         }
+        crate::fleet_report::write(block_number, zkm_version, cycles, proving_duration, true);
 
         Ok(())
     }
