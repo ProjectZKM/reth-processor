@@ -38,3 +38,5 @@ reth-primitives-traits.workspace = true
 
 [build-dependencies]
 zkm-build.workspace = true
+zkm-core-executor.workspace = true
+cargo_metadata = "0.18.1"

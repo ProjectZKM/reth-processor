@@ -64,6 +64,7 @@ async fn main() -> eyre::Result<()> {
         None => include_elf!("reth").to_vec(),
     };
     let elf_id = hex::encode(Sha256::digest(&elf));
+    log_guest_image(&elf)?;
     if let Some(expected) = &args.expected_elf_id {
         eyre::ensure!(*expected == elf_id, "guest ELF differs from the app's configured digest");
     }
@@ -531,6 +532,30 @@ fn exit_with_parent() -> eyre::Result<()> {
             return Err(std::io::Error::last_os_error().into());
         }
         eyre::ensure!(libc::getppid() == parent, "Fleet parent exited during startup");
+    }
+    Ok(())
+}
+
+/// The largest program image the guest should have, in words: the limit that the build script
+/// warns about on the guest it builds (`bin/guest_image.rs`).
+const GUEST_IMAGE_WORDS: usize = 1 << 20;
+
+/// Logs the size of the program image of the guest `elf`, counted by the zkVM's loader, and
+/// warns when it is over [`GUEST_IMAGE_WORDS`]. Over the limit a guest proves the same
+/// statement, more slowly, so it is not refused.
+fn log_guest_image(elf: &[u8]) -> eyre::Result<()> {
+    let program = zkm_core_executor::Program::from(elf)
+        .map_err(|err| eyre::eyre!("the guest ELF does not load: {err}"))?;
+    let (words, instructions) = (program.image.len(), program.instructions.len());
+    if words > GUEST_IMAGE_WORDS {
+        tracing::warn!(
+            words,
+            instructions,
+            limit = GUEST_IMAGE_WORDS,
+            "guest program image over the limit: the zkVM's table over the image doubles in every shard"
+        );
+    } else {
+        tracing::info!(words, instructions, limit = GUEST_IMAGE_WORDS, "guest program image");
     }
     Ok(())
 }

@@ -47,11 +47,11 @@ primitives = { path = "./crates/primitives" }
 provider = { path = "./crates/provider" }
 
 # Ziren
-zkm-build = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
-zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
-zkm-prover = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
-zkm-cuda = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
-zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
+zkm-build = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-prover = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-cuda = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
 
 # reth
 reth-primitives-traits = { git = "https://github.com/paradigmxyz/reth", tag = "v1.9.3", default-features = false }

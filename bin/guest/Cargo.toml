@@ -11,6 +11,28 @@ lto = "fat"
 embed-bitcode = true
 debug = true
 
+# The arkworks crates are the BLS12-381 code that revm-precompile falls back
+# to; the guest runs its own precompiles in their place, so the code stays in
+# the program but is not on any path that a block spends time in. Built for
+# size it leaves the program image about 51,000 words smaller at no cost in
+# cycles. The zkVM proves a table over the image in every shard, padded to a
+# power of two: the host's build scripts warn when the image passes 2^20
+# words (bin/guest_image.rs).
+[profile.release.package.ark-ff]
+opt-level = "z"
+
+[profile.release.package.ark-ec]
+opt-level = "z"
+
+[profile.release.package.ark-bls12-381]
+opt-level = "z"
+
+[profile.release.package.ark-serialize]
+opt-level = "z"
+
+[profile.release.package.ark-poly]
+opt-level = "z"
+
 [dependencies]
 bincode = "1.3.3"
 
@@ -18,11 +40,11 @@ bincode = "1.3.3"
 guest-executor = { path = "../../crates/executor/guest" }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "f3e69bb210ff63ebe9389d2c00e449621341c0f2" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
 # zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
 
 # 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips
-revm-interpreter = { version = "29.0.1", default-features = false, features = ["u256-sys"] }
+revm-interpreter = { version = "29.0.1", default-features = false, features = ["u256-sys", "fast-loop", "keccak-memo"] }
 
 # Statically turns off logging
 log = { version = "0.4", features = ["max_level_off", "release_max_level_off"] }
@@ -30,18 +52,18 @@ tracing = { version = "0.1", features = ["max_level_off", "release_max_level_off
 
 [patch.crates-io]
 ruint = { git = "https://github.com/ziren-patches/ruint", branch = "patch-1.17.0" }
-revm = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-bytecode = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-context = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-context-interface = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-database = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-database-interface = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-handler = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-inspector = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-interpreter = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-precompile = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-primitives = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
-revm-state = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2-mips32-u256" }
+revm = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-bytecode = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-context = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-context-interface = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-database = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-database-interface = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-handler = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-inspector = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-interpreter = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-precompile = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-primitives = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm-state = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
 # Precompile patches, and the revm workspace with its 32-bit interpreter
 # fast paths (gas, stack exchange, memory words), cheaper jumps (JUMPDEST
 # folded into the jump, PUSH2 + JUMP / JUMPI run as one instruction) and the
@@ -52,13 +74,14 @@ k256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "patch-p256-0.13.2" }
 alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", package = "alloy-primitives", branch = "patch-alloy-primitives-1.4.1-hasher" }
 
-# The guest's zkvm crates come from the canonical Ziren checkout next to this
-# repo, the same way the GPU prover consumes it; check out Ziren main, the
-# version the lock file is resolved against.  Every zkm-zkvm / zkm-lib in the graph
-# (the precompile patches declare their own, unbranched, and cargo cannot
-# redirect a git source to another branch of the same URL) resolves to this
-# one source, so there is exactly one global allocator and the word-wise
-# memcmp / zero-copy keccak reach every caller.
+# The guest's zkvm crates come from one revision of Ziren, its main at
+# 39a1a1f0, a later one than the host and the client crates use.  Every
+# zkm-zkvm / zkm-lib in the graph (the precompile patches declare their own, unbranched)
+# resolves to this one source, so there is exactly one global allocator and
+# the word-wise memcmp / zero-copy keccak reach every caller; the build
+# scripts of the host and of eth-proofs fail when Cargo.lock holds a second
+# copy of either.  A patch must name another source than the one it replaces,
+# which the doubled slash in the URL provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
-zkm-lib = { path = "../../../Ziren/crates/zkvm/lib" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }

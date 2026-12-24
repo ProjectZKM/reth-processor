@@ -201,12 +201,6 @@ enum Ref {
 }
 
 impl Ref {
-    fn encode(&self, out: &mut Vec<u8>) {
-        match self {
-            Ref::Bytes(b) => out.extend_from_slice(b),
-            Ref::Digest(d) => push_digest(out, &d.0),
-        }
-    }
     fn length(&self) -> usize {
         match self {
             Ref::Bytes(b) => b.len(),
@@ -215,26 +209,57 @@ impl Ref {
     }
 }
 
-/// Appends the RLP of a 32-byte string, `0xa0` then `digest`, to `out`.
-///
-/// The digest is moved as eight unaligned words rather than byte by byte:
-/// a reth block's state-root pass writes ~100 K of them.  The writes are
-/// sound because `out` has room for 33 bytes after the reservation, every
-/// word of `digest` is in bounds, and the length is set to what was written.
-#[inline]
-fn push_digest(out: &mut Vec<u8>, digest: &[u8; 32]) {
-    out.reserve(33);
-    let len = out.len();
-    unsafe {
-        let dst = out.as_mut_ptr().add(len);
-        *dst = DIGEST_STRING_CODE;
-        let src = digest.as_ptr().cast::<u32>();
-        let dst = dst.add(1).cast::<u32>();
-        for w in 0..8 {
-            dst.add(w).write_unaligned(src.add(w).read_unaligned());
-        }
-        out.set_len(len + 33);
+/// Where the RLP of a node is written: a buffer, or the keccak sponge.
+trait NodeSink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl NodeSink for Vec<u8> {
+    #[inline]
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
     }
+}
+
+/// The longest node RLP hashed without a buffer: four keccak blocks (a
+/// branch of sixteen digests is 532 bytes).
+const DIRECT_HASH_LEN: usize = 4 * 136 - 1;
+
+#[cfg(target_os = "zkvm")]
+impl NodeSink for zkm_lib::keccak256::Keccak256Writer<'_> {
+    #[inline]
+    fn put(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
+/// Bytes of the RLP header of a list or of a string that has one.
+///
+/// # Panics
+/// Panics if the payload is 64 KiB or longer; no trie node is.
+#[inline]
+fn header_length(payload: usize) -> usize {
+    assert!(payload < 1 << 16, "trie node item too long");
+    1 + (payload >= 56) as usize + (payload >= 256) as usize
+}
+
+/// Writes an RLP header: `short` is `0xc0` for a list and `0x80` for a string.
+#[inline]
+fn put_header<S: NodeSink>(short: u8, payload: usize, out: &mut S) {
+    match header_length(payload) {
+        1 => out.put(&[short + payload as u8]),
+        2 => out.put(&[short + 56, payload as u8]),
+        _ => out.put(&[short + 57, (payload >> 8) as u8, payload as u8]),
+    }
+}
+
+/// Writes `bytes` as an RLP string.
+#[inline]
+fn put_string<S: NodeSink>(bytes: &[u8], out: &mut S) {
+    if bytes.len() != 1 || bytes[0] >= alloy_rlp::EMPTY_STRING_CODE {
+        put_header(alloy_rlp::EMPTY_STRING_CODE, bytes.len(), out);
+    }
+    out.put(bytes);
 }
 
 /// A child slot whose top bit is set holds no node: the low bits are the
@@ -469,6 +494,15 @@ impl ArenaTrie {
     }
 
     /// Decode one node item into the arena.
+    ///
+    /// In the loop over the children of a branch the cursors of the node and of
+    /// the stream are locals; they go back to `rest` and `s` only around the call
+    /// for a child of another shape than absent or digest.
+    ///
+    /// The 16 child slots of a branch start uninitialized: the first two are
+    /// written before the loop and every pass of the loop writes its slot or
+    /// returns the error, so all 16 are written where they are read.  Filling
+    /// them with `NONE` first was a `memset` call per branch.
     fn decode_item(
         &mut self,
         header: alloy_rlp::Header,
@@ -516,26 +550,37 @@ impl ArenaTrie {
         // stream entry is itself a digest, are handled here without the
         // generic item split and the two calls behind it: they are ~95% of
         // the ~160 K branch children of a reth block.
-        let mut children = [NONE; 16];
-        children[0] = self.common_child(h0, p0, w0, s)?;
-        children[1] = self.common_child(h1, p1, w1, s)?;
+        let mut children = [const { mem::MaybeUninit::<NodeId>::uninit() }; 16];
+        children[0].write(self.common_child(h0, p0, w0, s)?);
+        children[1].write(self.common_child(h1, p1, w1, s)?);
+        let base = self.stream.as_ptr() as usize;
+        let tags = s.buf;
+        let mut pos = s.pos;
+        let mut items = rest;
         for slot in children[2..].iter_mut() {
-            match rest.first() {
+            match items.first() {
                 Some(&alloy_rlp::EMPTY_STRING_CODE) => {
-                    rest = &rest[1..];
+                    slot.write(NONE);
+                    items = &items[1..];
                 }
-                Some(&DIGEST_STRING_CODE) if rest.len() >= 33 && s.peek() == Some(TAG_DIGEST) => {
-                    s.pos += 1;
-                    let off = rest.as_ptr() as usize + 1 - self.stream.as_ptr() as usize;
-                    *slot = DIGEST_BIT | off as NodeId;
-                    rest = &rest[33..];
+                Some(&DIGEST_STRING_CODE)
+                    if items.len() >= 33 && tags.get(pos) == Some(&TAG_DIGEST) =>
+                {
+                    pos += 1;
+                    let off = items.as_ptr() as usize + 1 - base;
+                    slot.write(DIGEST_BIT | off as NodeId);
+                    items = &items[33..];
                 }
                 _ => {
-                    let (h, item, whole) = take_item(&mut rest)?;
-                    *slot = self.child(h, item, whole, s)?;
+                    s.pos = pos;
+                    let (h, item, whole) = take_item(&mut items)?;
+                    slot.write(self.child(h, item, whole, s)?);
+                    pos = s.pos;
                 }
             }
         }
+        s.pos = pos;
+        rest = items;
         let (h, value, _) = take_item(&mut rest)?;
         if h.list || !value.is_empty() {
             return Err(Error::WitnessFormat("branch node with value"));
@@ -543,6 +588,7 @@ impl ArenaTrie {
         if !rest.is_empty() {
             return Err(alloy_rlp::Error::UnexpectedLength.into());
         }
+        let children = unsafe { children.map(|child| child.assume_init()) };
         Ok(self.push(Node::Branch(children), Some(r)))
     }
 
@@ -652,14 +698,7 @@ impl ArenaTrie {
         let r = match &self.nodes[id as usize] {
             Node::Null => Ref::Bytes(vec![alloy_rlp::EMPTY_STRING_CODE]),
             Node::Digest(d) => Ref::Digest(*d),
-            _ => {
-                let encoded = self.encode(id);
-                if encoded.len() < 32 {
-                    Ref::Bytes(encoded)
-                } else {
-                    Ref::Digest(keccak(&encoded).into())
-                }
-            }
+            _ => self.node_reference(id),
         };
         self.refs[id as usize] = Some(r);
     }
@@ -672,64 +711,143 @@ impl ArenaTrie {
         self.refs[id as usize].as_ref().expect("the reference is cached").length()
     }
 
-    /// Writes the RLP reference of `id` to `out`: a digest slot's 32 bytes
-    /// from the witness stream, else the cached (or now computed) reference.
-    fn write_reference(&mut self, id: NodeId, out: &mut Vec<u8>) {
-        if Self::is_digest(id) {
-            let off = (id & !DIGEST_BIT) as usize;
-            let digest: &[u8; 32] = self.stream[off..off + 32].try_into().expect("32 bytes");
-            push_digest(out, digest);
-            return;
+    /// The reference of the leaf, extension or branch `id`: its RLP when that
+    /// is shorter than 32 bytes, else the digest of its RLP.
+    fn node_reference(&mut self, id: NodeId) -> Ref {
+        let payload = self.payload_length(id);
+        let total = header_length(payload) + payload;
+        if total >= 32 && total <= DIRECT_HASH_LEN {
+            return Ref::Digest(self.hash_node(id, payload, total).into());
         }
-        self.ensure_reference(id);
-        self.refs[id as usize].as_ref().expect("the reference is cached").encode(out);
+        let mut out = Vec::with_capacity(total);
+        self.write_node(id, payload, &mut out);
+        if total < 32 {
+            Ref::Bytes(out)
+        } else {
+            Ref::Digest(keccak(&out).into())
+        }
     }
 
-    fn encode(&mut self, id: NodeId) -> Vec<u8> {
+    /// Keccak-256 of the RLP of the node `id`, of `total <= DIRECT_HASH_LEN`
+    /// bytes, written straight into the sponge words of the keccak
+    /// precompile.
+    ///
+    /// The state-root pass re-hashes ~6 K branches per reth block, and most
+    /// of their bytes are the digests of unchanged children: they were
+    /// written to a buffer eight unaligned words at a time, and the buffer
+    /// was then copied into the sponge layout.
+    #[cfg(target_os = "zkvm")]
+    fn hash_node(&self, id: NodeId, payload: usize, _total: usize) -> [u8; 32] {
+        use zkm_lib::keccak256::Keccak256Writer;
+        let mut words =
+            [mem::MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(DIRECT_HASH_LEN)];
+        let mut writer = Keccak256Writer::new(&mut words);
+        self.write_node(id, payload, &mut writer);
+        writer.finalize()
+    }
+
+    /// Keccak-256 of the RLP of the node `id`, of `total` bytes.
+    #[cfg(not(target_os = "zkvm"))]
+    fn hash_node(&self, id: NodeId, payload: usize, total: usize) -> [u8; 32] {
+        let mut out = Vec::with_capacity(total);
+        self.write_node(id, payload, &mut out);
+        keccak(&out)
+    }
+
+    /// Length of the RLP payload of the leaf, extension or branch `id`.  The
+    /// references of its children are cached on return.
+    fn payload_length(&mut self, id: NodeId) -> usize {
         match &self.nodes[id as usize] {
-            Node::Null => vec![alloy_rlp::EMPTY_STRING_CODE],
-            Node::Digest(d) => d.to_rlp(),
-            Node::Leaf(prefix, value) => {
-                let payload = prefix[..].length() + value[..].length();
-                let mut out = Vec::with_capacity(payload + 3);
-                alloy_rlp::Header { list: true, payload_length: payload }.encode(&mut out);
-                prefix[..].encode(&mut out);
-                value[..].encode(&mut out);
-                out
-            }
+            Node::Leaf(prefix, value) => prefix[..].length() + value[..].length(),
             Node::Extension(prefix, child) => {
-                let child = *child;
-                let prefix_len = prefix[..].length();
-                let payload = prefix_len + self.reference_length(child);
-                let mut out = Vec::with_capacity(payload + 3);
-                alloy_rlp::Header { list: true, payload_length: payload }.encode(&mut out);
-                let Node::Extension(prefix, _) = &self.nodes[id as usize] else {
-                    unreachable!("the node is an extension")
-                };
-                prefix[..].encode(&mut out);
-                self.write_reference(child, &mut out);
-                out
+                let (prefix_len, child) = (prefix[..].length(), *child);
+                prefix_len + self.reference_length(child)
             }
             Node::Branch(children) => {
                 let children = *children;
-                // Two passes over the children, sizing then writing, so a
-                // digest slot never has to become a `Ref`: its 32 bytes are
-                // copied straight from the witness stream into the output.
-                let mut payload = 1; // the empty value
+                let mut payload = 1;
                 for child in children.iter() {
                     payload += if *child == NONE { 1 } else { self.reference_length(*child) };
                 }
-                let mut out = Vec::with_capacity(payload + 3);
-                alloy_rlp::Header { list: true, payload_length: payload }.encode(&mut out);
-                for child in children.iter() {
-                    if *child == NONE {
-                        out.push(alloy_rlp::EMPTY_STRING_CODE);
+                payload
+            }
+            Node::Null | Node::Digest(_) => unreachable!("the node has no payload"),
+        }
+    }
+
+    /// Writes the RLP of the leaf, extension or branch `id`, whose payload is
+    /// `payload` bytes and whose children have their references cached.
+    fn write_node<S: NodeSink>(&self, id: NodeId, payload: usize, out: &mut S) {
+        put_header(alloy_rlp::EMPTY_LIST_CODE, payload, out);
+        match &self.nodes[id as usize] {
+            Node::Leaf(prefix, value) => {
+                put_string(prefix, out);
+                put_string(value, out);
+            }
+            Node::Extension(prefix, child) => {
+                put_string(prefix, out);
+                self.write_children(core::slice::from_ref(child), out);
+            }
+            Node::Branch(children) => {
+                self.write_children(children, out);
+                out.put(&[alloy_rlp::EMPTY_STRING_CODE]);
+            }
+            Node::Null | Node::Digest(_) => unreachable!("the node has no payload"),
+        }
+    }
+
+    /// Writes the RLP references of `children`, absent ones as empty strings.
+    ///
+    /// A digest slot points at its 32 bytes in the witness stream, where the
+    /// byte before them is the string prefix `0xa0`.  The slots a branch read
+    /// from the witness keeps are next to each other there, with the `0x80`
+    /// of an absent child between them, so a run of such children is one
+    /// copy out of the stream.  Every byte taken from the stream this way is
+    /// compared or is a digest the slot points at: the prefix bytes and the
+    /// `0x80`s are checked here.
+    fn write_children<S: NodeSink>(&self, children: &[NodeId], out: &mut S) {
+        let stream = &self.stream[..];
+        let mut i = 0;
+        while i < children.len() {
+            let child = children[i];
+            i += 1;
+            if child == NONE {
+                out.put(&[alloy_rlp::EMPTY_STRING_CODE]);
+            } else if Self::is_digest(child) {
+                let digest = (child & !DIGEST_BIT) as usize;
+                if digest == 0 || stream[digest - 1] != DIGEST_STRING_CODE {
+                    out.put(&[DIGEST_STRING_CODE]);
+                    out.put(&stream[digest..digest + 32]);
+                    continue;
+                }
+                let start = digest - 1;
+                let mut end = digest + 32;
+                while i < children.len() {
+                    let next = children[i];
+                    if next == NONE {
+                        if stream.get(end) != Some(&alloy_rlp::EMPTY_STRING_CODE) {
+                            break;
+                        }
+                        end += 1;
+                    } else if Self::is_digest(next)
+                        && (next & !DIGEST_BIT) as usize == end + 1
+                        && stream[end] == DIGEST_STRING_CODE
+                    {
+                        end += 33;
                     } else {
-                        self.write_reference(*child, &mut out);
+                        break;
+                    }
+                    i += 1;
+                }
+                out.put(&stream[start..end]);
+            } else {
+                match self.refs[child as usize].as_ref().expect("the reference is cached") {
+                    Ref::Bytes(b) => out.put(b),
+                    Ref::Digest(d) => {
+                        out.put(&[DIGEST_STRING_CODE]);
+                        out.put(&d.0);
                     }
                 }
-                out.push(alloy_rlp::EMPTY_STRING_CODE);
-                out
             }
         }
     }

@@ -12,7 +12,7 @@ use bls12_381::{
 };
 use kzg_rs::{
     kzg_proof::{safe_g1_affine_from_bytes, safe_scalar_affine_from_bytes},
-    Bytes32, Bytes48, KzgSettings,
+    Bytes32, Bytes48,
 };
 use revm::precompile::PrecompileError;
 
@@ -425,12 +425,49 @@ pub struct KzgVerifier {
     tau_g2: G2Prepared,
 }
 
+/// `τ·G2` of the Ethereum KZG trusted setup, the second G2 point of its
+/// monomial form, in the uncompressed encoding.
+///
+/// It is a constant here and not read from kzg-rs's settings.  Loading those
+/// keeps the 4096 G1 points and the 4096 roots of unity of the setup in the
+/// guest, 557,056 bytes that a point evaluation never reads and that the proof
+/// of every block pays for as words of the program image; and kzg-rs takes its
+/// points by casting the bytes of a file written by its build script, padding
+/// included, to a slice of points.
+#[rustfmt::skip]
+const TAU_G2: [u8; 4 * FP] = [
+    0x15, 0xbf, 0xd7, 0xdd, 0x8c, 0xde, 0xb1, 0x28, 0x84, 0x3b, 0xc2, 0x87,
+    0x23, 0x0a, 0xf3, 0x89, 0x26, 0x18, 0x70, 0x75, 0xcb, 0xfb, 0xef, 0xa8,
+    0x10, 0x09, 0xa2, 0xce, 0x61, 0x5a, 0xc5, 0x3d, 0x29, 0x14, 0xe5, 0x87,
+    0x0c, 0xb4, 0x52, 0xd2, 0xaf, 0xaa, 0xab, 0x24, 0xf3, 0x49, 0x9f, 0x72,
+    0x18, 0x5c, 0xbf, 0xee, 0x53, 0x49, 0x27, 0x14, 0x73, 0x44, 0x29, 0xb7,
+    0xb3, 0x86, 0x08, 0xe2, 0x39, 0x26, 0xc9, 0x11, 0xcc, 0xec, 0xea, 0xc9,
+    0xa3, 0x68, 0x51, 0x47, 0x7b, 0xa4, 0xc6, 0x0b, 0x08, 0x70, 0x41, 0xde,
+    0x62, 0x10, 0x00, 0xed, 0xc9, 0x8e, 0xda, 0xda, 0x20, 0xc1, 0xde, 0xf2,
+    0x16, 0x66, 0xc5, 0x4b, 0x0a, 0x32, 0x52, 0x95, 0x03, 0x43, 0x2f, 0xca,
+    0xe0, 0x18, 0x1b, 0x4b, 0xef, 0x79, 0xde, 0x09, 0xfc, 0x63, 0x67, 0x1f,
+    0xda, 0x5e, 0xd1, 0xba, 0x9b, 0xfa, 0x07, 0x89, 0x94, 0x95, 0x34, 0x6f,
+    0x3d, 0x7a, 0xc9, 0xcd, 0x23, 0x04, 0x8e, 0xf3, 0x0d, 0x0a, 0x15, 0x4f,
+    0x01, 0x43, 0x53, 0xbd, 0xb9, 0x6b, 0x62, 0x6d, 0xd7, 0xd5, 0xee, 0x85,
+    0x99, 0xd1, 0xfc, 0xa2, 0x13, 0x15, 0x69, 0x49, 0x0e, 0x28, 0xde, 0x18,
+    0xe8, 0x24, 0x51, 0xa4, 0x96, 0xa9, 0xc9, 0x79, 0x4c, 0xe2, 0x6d, 0x10,
+    0x59, 0x41, 0xf3, 0x83, 0xee, 0x68, 0x9b, 0xfb, 0xbb, 0x83, 0x2a, 0x99,
+];
+
+impl Default for KzgVerifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KzgVerifier {
-    pub fn new(settings: &KzgSettings) -> Self {
-        Self {
-            g2: G2Prepared::from(G2Affine::generator()),
-            tau_g2: G2Prepared::from(settings.g2_points[1]),
-        }
+    /// The verifier for the Ethereum trusted setup.  `TAU_G2` is decoded
+    /// without the curve and subgroup checks; the unit test makes them, on
+    /// revm's compressed constant for the same point.
+    pub fn new() -> Self {
+        let tau_g2 = Option::<G2Affine>::from(G2Affine::from_uncompressed_unchecked(&TAU_G2))
+            .expect("the encoding of the setup point is canonical");
+        Self { g2: G2Prepared::from(G2Affine::generator()), tau_g2: G2Prepared::from(tau_g2) }
     }
 
     /// Whether `proof` opens `commitment` at `z` to `y`; the points are
@@ -559,5 +596,41 @@ mod modexp256 {
             out[28 - 4 * i..32 - 4 * i].copy_from_slice(&word.to_be_bytes());
         }
         out[32 - modulus.len()..].to_vec()
+    }
+}
+
+#[cfg(test)]
+mod kzg_tests {
+    use bls12_381::G2Affine;
+    use revm::precompile::bls12_381_const::TRUSTED_SETUP_TAU_G2_BYTES;
+
+    use super::{KzgVerifier, TAU_G2};
+
+    fn bytes<const N: usize>(hex: &str) -> [u8; N] {
+        core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    #[test]
+    fn the_setup_point_is_revms_and_is_in_the_group() {
+        let checked =
+            Option::<G2Affine>::from(G2Affine::from_compressed(&TRUSTED_SETUP_TAU_G2_BYTES));
+        assert_eq!(checked.expect("on the curve and in the subgroup").to_uncompressed(), TAU_G2);
+    }
+
+    /// The vector `pointEvaluation1` of go-ethereum, then the same with another `y`.
+    #[test]
+    fn a_proof_verifies_against_the_setup_point() {
+        let z = bytes("564c0a11a0f704f4fc3e8acfe0f8245f0ad1347b378fbf96e206da11a5d36306");
+        let mut y = bytes("24d25032e67a7e6a4910df5834b8fe70e6bcfeeac0352434196bdf4b2485d5a1");
+        let commitment = bytes(
+            "8f59a8d2a1a625a17f3fea0fe5eb8c896db3764f3185481bc22f91b4aaffcca25f26936857bc3a7c2539ea8ec3a952b7",
+        );
+        let proof = bytes(
+            "873033e038326e87ed3e1276fd140253fa08e9fc25fb2d9a98527fc22a2c9612fbeafdad446cbc7bcdbdcd780af2c16a",
+        );
+        let verifier = KzgVerifier::new();
+        assert_eq!(verifier.verify(&z, &y, &commitment, &proof).ok(), Some(true));
+        y[31] ^= 1;
+        assert_eq!(verifier.verify(&z, &y, &commitment, &proof).ok(), Some(false));
     }
 }
