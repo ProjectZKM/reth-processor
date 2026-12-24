@@ -248,7 +248,8 @@ impl State {
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
             .count())
     }
-    pub fn pending(&self) -> eyre::Result<Vec<(u64, Value)>> {
+    /// The oldest pending report of a block that `held` does not hold back.
+    pub fn pending(&self, held: impl Fn(u64) -> bool) -> eyre::Result<Option<(u64, Value)>> {
         let mut blocks = Vec::new();
         for entry in fs::read_dir(self.root.join("outbox"))? {
             let path = entry?.path();
@@ -257,18 +258,12 @@ impl State {
             }
             blocks.push(path.file_stem().unwrap().to_str().unwrap().parse::<u64>()?);
         }
-        blocks.sort_unstable();
-        let mut pending = Vec::new();
         // Load one proof at a time so an API outage cannot inflate reporter memory.
-        if let Some(block) = blocks.first() {
-            pending.push((
-                *block,
-                serde_json::from_slice(&fs::read(
-                    self.root.join("outbox").join(format!("{block}.json")),
-                )?)?,
-            ));
-        }
-        Ok(pending)
+        let Some(block) = blocks.into_iter().filter(|block| !held(*block)).min() else {
+            return Ok(None);
+        };
+        let report = fs::read(self.root.join("outbox").join(format!("{block}.json")))?;
+        Ok(Some((block, serde_json::from_slice(&report)?)))
     }
     pub fn acknowledge(&self, block: u64) -> eyre::Result<()> {
         let source = self.root.join("outbox").join(format!("{block}.json"));
@@ -352,13 +347,13 @@ mod tests {
         drop(state);
         let state = State::open(root.path(), identity(), None).unwrap();
         assert!(state.is_committed(10).unwrap());
-        assert_eq!(state.pending().unwrap().len(), 1);
+        assert_eq!(state.pending(|_| false).unwrap().unwrap().0, 10);
         state.advance(10, true).unwrap();
         state.acknowledge(10).unwrap();
         drop(state);
         let state = State::open(root.path(), identity(), None).unwrap();
         assert_eq!(state.next_block(), Some(11));
-        assert!(state.pending().unwrap().is_empty());
+        assert!(state.pending(|_| false).unwrap().is_none());
         assert!(state.input(10).unwrap().is_none());
     }
     #[test]
