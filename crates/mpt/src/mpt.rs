@@ -578,6 +578,11 @@ impl MptNode {
     ///
     /// This method attempts to remove a key-value pair from the trie. If the key is
     /// present, it returns `true`. Otherwise, it returns `false`.
+    ///
+    /// A branch that keeps a single child takes the form that child asks for: a leaf or an
+    /// extension takes the branch's nibble into its path, a branch goes under an extension. A
+    /// digest does not tell which of them it stands for, so [`Error::NodeNotResolved`] is
+    /// returned when the last child is one. The trie is then not usable any more.
     #[inline]
     pub fn delete(&mut self, key: &[u8]) -> Result<bool, Error> {
         self.delete_internal(&to_nibs(key))
@@ -610,6 +615,9 @@ impl MptNode {
                 let (index, node) = remaining.next().unwrap();
                 // if there is only exactly one node left, we need to convert the branch
                 if remaining.next().is_none() {
+                    if let Some(MptNodeData::Digest(digest)) = node.as_ref().map(|n| &n.data) {
+                        return Err(Error::NodeNotResolved(*digest));
+                    }
                     let mut orphan = node.take().unwrap();
                     match &mut orphan.data {
                         // if the orphan is a leaf, prepend the corresponding nib to it
@@ -630,14 +638,14 @@ impl MptNode {
                                 mem::take(orphan_child),
                             );
                         }
-                        // if the orphan is a branch or digest, convert to an extension
-                        MptNodeData::Branch(_) | MptNodeData::Digest(_) => {
+                        // if the orphan is a branch, convert to an extension
+                        MptNodeData::Branch(_) => {
                             self.data = MptNodeData::Extension(
                                 to_encoded_path(&[index as u8], false),
                                 orphan,
                             );
                         }
-                        MptNodeData::Null => unreachable!(),
+                        MptNodeData::Null | MptNodeData::Digest(_) => unreachable!(),
                     }
                 }
             }
@@ -1531,5 +1539,100 @@ mod tests {
             assert_eq!(trie.hash(), reference.hash());
         }
         assert!(trie.is_empty());
+    }
+
+    impl MptNode {
+        /// Replaces the node at the nibbles `path` below this one by its digest, as a witness
+        /// that lacks it does; `false` if there is no such hashed node.
+        pub(crate) fn hide(&mut self, path: &[u8]) -> bool {
+            let hidden = match (&mut self.data, path.split_first()) {
+                (MptNodeData::Null | MptNodeData::Digest(_), _) => false,
+                (_, None) => match self.reference() {
+                    MptNodeReference::Digest(digest) => {
+                        self.data = MptNodeData::Digest(digest);
+                        true
+                    }
+                    MptNodeReference::Bytes(_) => false,
+                },
+                (MptNodeData::Branch(children), Some((i, tail))) => {
+                    children[*i as usize].as_mut().is_some_and(|child| child.hide(tail))
+                }
+                _ => false,
+            };
+            self.invalidate_ref_cache();
+            hidden
+        }
+    }
+
+    fn hashed_key(i: u64) -> Vec<u8> {
+        keccak(i.to_be_bytes()).to_vec()
+    }
+
+    fn trie_of(keys: &[Vec<u8>]) -> MptNode {
+        let mut trie = MptNode::default();
+        for key in keys {
+            trie.insert(key, vec![0xab; 40]).unwrap();
+        }
+        trie
+    }
+
+    /// The last child of a collapsing branch is a leaf in the first case and a branch in the
+    /// second, so that the branch becomes a leaf or an extension. With only the digest of the
+    /// child the deletion fails in both; with the child the root is that of the smaller trie.
+    #[test]
+    fn a_collapse_onto_a_hidden_child_fails() {
+        let at = |nibble: u8, n: usize| -> Vec<Vec<u8>> {
+            (0..).map(hashed_key).filter(|k| k[0] >> 4 == nibble).take(n).collect()
+        };
+        let gone = at(2, 1).remove(0);
+        for kept in [at(9, 1), at(9, 5)] {
+            let mut trie = trie_of(&kept);
+            trie.insert(&gone, vec![0xab; 40]).unwrap();
+            let mut hidden = trie.clone();
+            assert!(hidden.hide(&[9]));
+            assert_eq!(hidden.hash(), trie.hash());
+            assert!(matches!(hidden.delete(&gone), Err(Error::NodeNotResolved(_))));
+            assert!(trie.delete(&gone).unwrap());
+            assert_eq!(trie.hash(), trie_of(&kept).hash());
+        }
+    }
+
+    /// Deletes keys from small tries in which some nodes are hidden. Every deletion either
+    /// fails or gives the root of the trie that never had the deleted keys.
+    #[test]
+    fn deletions_next_to_hidden_nodes_give_the_right_root_or_fail() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let (mut right, mut failed) = (0, 0);
+        for round in 0..400u64 {
+            let mut keys: Vec<_> = (0..2 + next(24)).map(|i| hashed_key(round * 100 + i)).collect();
+            let mut trie = trie_of(&keys);
+            for _ in 0..3 {
+                trie.hide(&[next(16) as u8]);
+                trie.hide(&[next(16) as u8, next(16) as u8]);
+            }
+            assert_eq!(trie.hash(), trie_of(&keys).hash());
+            while keys.len() > 1 {
+                let key = keys.swap_remove(next(keys.len() as u64) as usize);
+                match trie.delete(&key) {
+                    Ok(present) => {
+                        assert!(present);
+                        assert_eq!(trie.hash(), trie_of(&keys).hash(), "round {round}");
+                        right += 1;
+                    }
+                    Err(Error::NodeNotResolved(_)) => {
+                        failed += 1;
+                        break;
+                    }
+                    Err(err) => panic!("round {round}: {err}"),
+                }
+            }
+        }
+        assert!(right > 500 && failed > 100, "{right} right, {failed} failed");
     }
 }

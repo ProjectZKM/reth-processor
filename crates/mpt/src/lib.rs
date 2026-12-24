@@ -79,7 +79,16 @@ impl EthereumState {
     }
 
     /// Mutates state based on diffs provided in [`HashedPostState`].
+    ///
+    /// In every trie the insertions come before the deletions. A deletion that leaves a branch
+    /// with one child needs that child resolved ([`MptNode::delete`]); in this order that
+    /// happens only where the updated trie has the collapse, and not where an insertion of the
+    /// same block would have given the branch another child.
+    ///
+    /// # Panics
+    /// Panics if the tries lack a node that the update needs.
     pub fn update(&mut self, post_state: &HashedPostState) {
+        let mut removed = Vec::new();
         for (hashed_address, account) in post_state.accounts.iter() {
             match account {
                 Some(account) => {
@@ -106,13 +115,13 @@ impl EthereumState {
                             storage_trie.clear();
                         }
 
-                        for (key, value) in state_storage.storage.iter() {
-                            let key = key.as_slice();
-                            if value.is_zero() {
-                                storage_trie.delete(key).unwrap();
-                            } else {
-                                storage_trie.insert_rlp(key, *value).unwrap();
-                            }
+                        let (deleted, written): (Vec<_>, Vec<_>) =
+                            state_storage.storage.iter().partition(|(_, value)| value.is_zero());
+                        for (key, value) in written {
+                            storage_trie.insert_rlp(key.as_slice(), *value).unwrap();
+                        }
+                        for (key, _) in deleted {
+                            storage_trie.delete(key.as_slice()).unwrap();
                         }
 
                         storage_trie.hash()
@@ -126,10 +135,11 @@ impl EthereumState {
                     };
                     self.state_trie.insert_rlp(hashed_address.as_slice(), state_account).unwrap();
                 }
-                None => {
-                    self.state_trie.delete(hashed_address.as_slice()).unwrap();
-                }
+                None => removed.push(hashed_address),
             }
+        }
+        for hashed_address in removed {
+            self.state_trie.delete(hashed_address.as_slice()).unwrap();
         }
     }
 
@@ -166,4 +176,61 @@ pub enum FromProofError {
     // todo: Should decode return a decoder error?
     #[error("Error decoding proofs from bytes, {}", .0)]
     DecodingError(#[from] Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_primitives::U256;
+    use reth_trie::EMPTY_ROOT_HASH;
+
+    /// `n` keys whose first nibbles are 0, 1, 2, …
+    fn keys(n: u8) -> Vec<B256> {
+        (0..n)
+            .map(|nibble| {
+                (0u64..).map(|i| keccak256(i.to_be_bytes())).find(|k| k[0] >> 4 == nibble).unwrap()
+            })
+            .collect()
+    }
+
+    fn trie_of(keys: &[B256]) -> MptNode {
+        let mut trie = MptNode::default();
+        for key in keys {
+            trie.insert_rlp(key.as_slice(), U256::from(1) << 200).unwrap();
+        }
+        trie
+    }
+
+    /// One update deletes slot `a` and writes slot `c`, while the witness gives slot `b` only
+    /// by its digest. The branch keeps two children, so `b` is not needed, whatever the order
+    /// in which the update lists the slots.
+    #[test]
+    fn a_written_slot_saves_a_deletion_from_a_hidden_sibling() {
+        let slots = keys(3);
+        let (a, b, c) = (slots[0], slots[1], slots[2]);
+        let address = keccak256([7]);
+        let account = |storage_root| TrieAccount { storage_root, ..Default::default() };
+
+        let mut storage_trie = trie_of(&[a, b]);
+        let mut state_trie = MptNode::default();
+        state_trie.insert_rlp(address.as_slice(), account(storage_trie.hash())).unwrap();
+        storage_trie.hide(&[1]);
+        let mut state = EthereumState {
+            state_trie,
+            storage_tries: [(address, storage_trie)].into_iter().collect(),
+        };
+
+        let mut post_state = HashedPostState::default();
+        post_state.accounts.insert(address, Some(Default::default()));
+        post_state.storages.insert(
+            address,
+            HashedStorage::from_iter(false, [(a, U256::ZERO), (c, U256::from(1) << 200)]),
+        );
+        state.update(&post_state);
+
+        let mut expected = MptNode::default();
+        expected.insert_rlp(address.as_slice(), account(trie_of(&[b, c]).hash())).unwrap();
+        assert_ne!(state.state_root(), EMPTY_ROOT_HASH);
+        assert_eq!(state.state_root(), expected.hash());
+    }
 }
