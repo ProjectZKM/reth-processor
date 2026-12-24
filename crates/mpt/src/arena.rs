@@ -229,7 +229,7 @@ const DIRECT_HASH_LEN: usize = 4 * 136 - 1;
 impl NodeSink for zkm_lib::keccak256::Keccak256Writer<'_> {
     #[inline]
     fn put(&mut self, bytes: &[u8]) {
-        self.write(bytes);
+        self.update(bytes);
     }
 }
 
@@ -743,7 +743,7 @@ impl ArenaTrie {
             [mem::MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(DIRECT_HASH_LEN)];
         let mut writer = Keccak256Writer::new(&mut words);
         self.write_node(id, payload, &mut writer);
-        writer.finish()
+        writer.finalize()
     }
 
     /// Keccak-256 of the RLP of the node `id`, of `total` bytes.
