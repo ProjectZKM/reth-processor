@@ -226,7 +226,7 @@ where
         })
         .await?;
 
-        ELF_ID.set(hex::encode(Sha256::digest(&pk.elf))).unwrap();
+        ELF_ID.get_or_init(|| hex::encode(Sha256::digest(&pk.elf)));
 
         Ok(Self {
             provider,
@@ -374,6 +374,8 @@ where
             (pk, vk)
         })
         .await?;
+
+        ELF_ID.get_or_init(|| hex::encode(Sha256::digest(&pk.elf)));
 
         Ok(Self {
             cache_dir,
