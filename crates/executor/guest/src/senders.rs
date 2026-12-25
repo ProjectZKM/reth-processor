@@ -19,7 +19,7 @@
 //!
 //! with one multi-scalar multiplication (Pippenger's buckets, the 256-bit scalars split by the
 //! GLV endomorphism). If any one of the equations fails, the sum is the identity with
-//! probability at most `2⁻¹²⁷` over the weights. The group has prime order, and every point is
+//! probability at most `2⁻¹²⁸` over the weights. The group has prime order, and every point is
 //! checked on the curve and in canonical form before it enters the sum.
 //!
 //! A transaction whose signature the fast path does not take (no hint, `r` or `s` out of range,
@@ -457,7 +457,6 @@ pub(crate) fn recover(signatures: &[(&Signature, B256)]) -> Vec<Option<Address>>
         }
         let mut a = [0u32; 8];
         a[..4].copy_from_slice(&weights[4 * (j % 2)..4 * (j % 2) + 4]);
-        a[0] |= 1;
 
         let u1 = mulmod(&c.z, w, &ORDER);
         let u2 = mulmod(&c.r, w, &ORDER);
