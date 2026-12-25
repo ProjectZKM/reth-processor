@@ -285,14 +285,6 @@ impl Point {
         unsafe { syscall_secp256k1_add(&mut self.xy, &other.xy) };
     }
 
-    /// `self += −other` for an affine `other`.
-    fn sub_point(&mut self, other: &Self) {
-        let mut neg = *other;
-        let y: Words = other.xy[8..].try_into().expect("8 words");
-        neg.xy[8..].copy_from_slice(&sub(&FIELD, &y));
-        self.add(&neg);
-    }
-
     fn double(&mut self) {
         if !self.infinity {
             unsafe { syscall_secp256k1_double(&mut self.xy) };
@@ -344,6 +336,7 @@ fn msm_is_identity(points: &[Point], scalars: &[Words]) -> bool {
         }
     }
 
+    let negated: Vec<Point> = points.iter().map(|point| point.map(false, true)).collect();
     let mut buckets = vec![Point::IDENTITY; half as usize];
     let mut total = Point::IDENTITY;
     for w in (0..windows).rev() {
@@ -351,11 +344,11 @@ fn msm_is_identity(points: &[Point], scalars: &[Words]) -> bool {
             total.double();
         }
         buckets.fill(Point::IDENTITY);
-        for (point, &d) in points.iter().zip(&digits[w * n..(w + 1) * n]) {
+        for ((point, minus), &d) in points.iter().zip(&negated).zip(&digits[w * n..(w + 1) * n]) {
             if d > 0 {
                 buckets[d as usize - 1].add(point);
             } else if d < 0 {
-                buckets[(-d) as usize - 1].sub_point(point);
+                buckets[(-d) as usize - 1].add(minus);
             }
         }
         let mut running = Point::IDENTITY;
