@@ -54,7 +54,7 @@ op-alloy-rpc-types = { workspace = true, optional = true }
 kzg-rs.workspace = true
 bls12_381 = { git = "https://github.com/ziren-patches/bls12_381", branch = "patch-0.8.0", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] }
 aurora-engine-modexp = "1.2.0"
-zkm-lib = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-lib = { git = "https://github.com/ProjectZKM/Ziren", rev = "1e4e4ec775c4f57b74ed7bbb21b3e70f475e0c70" }
 bn = { git = "https://github.com/ziren-patches/bn", branch = "patch-0.6.0", package = "substrate-bn" }
 
 
