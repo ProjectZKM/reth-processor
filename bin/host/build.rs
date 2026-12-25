@@ -1,10 +1,11 @@
 use zkm_build::{build_program_with_args, BuildArgs};
 
 /// Codegen options for the MIPS guest, the same as the eth-proofs build.
-const GUEST_CODEGEN: [&str; 3] = [
+const GUEST_CODEGEN: [&str; 4] = [
     "llvm-args=-disable-mips-df-forward-search=false",
     "llvm-args=-disable-mips-df-succbb-search=false",
-    "llvm-args=-inline-threshold=600",
+    "llvm-args=-inline-threshold=700",
+    "llvm-args=-pre-RA-sched=list-hybrid",
 ];
 
 include!("../guest_image.rs");
