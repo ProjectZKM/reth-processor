@@ -75,7 +75,7 @@ p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", package = "alloy-primitives", branch = "patch-alloy-primitives-1.4.1-hasher" }
 
 # The guest's zkvm crates come from one revision of Ziren, its main at
-# 39a1a1f0, a later one than the host and the client crates use.  Every
+# 1e4e4ec7, a later one than the host and the client crates use.  Every
 # zkm-zkvm / zkm-lib in the graph (the precompile patches declare their own, unbranched)
 # resolves to this one source, so there is exactly one global allocator and
 # the word-wise memcmp / zero-copy keccak reach every caller; the build
@@ -83,5 +83,5 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 # copy of either.  A patch must name another source than the one it replaces,
 # which the doubled slash in the URL provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
-zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "1e4e4ec775c4f57b74ed7bbb21b3e70f475e0c70" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "1e4e4ec775c4f57b74ed7bbb21b3e70f475e0c70" }
