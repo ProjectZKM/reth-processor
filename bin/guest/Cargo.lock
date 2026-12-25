@@ -1735,6 +1735,7 @@ dependencies = [
  "bincode",
  "bls12_381",
  "itertools 0.13.0",
+ "k256",
  "kzg-rs",
  "mpt",
  "primitives",

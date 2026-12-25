@@ -9,7 +9,7 @@ use crate::{Config, ExecutionHooks, ExecutorComponents, HostExecutor};
 use alloy_provider::Provider;
 use either::Either;
 use eyre::bail;
-use guest_executor::io::ClientExecutorInput;
+use guest_executor::{io::ClientExecutorInput, IntoInput};
 use reth_primitives_traits::NodePrimitives;
 use revm_primitives::B256;
 use serde::de::DeserializeOwned;
@@ -64,6 +64,18 @@ where
     bail!("Either a RPC URL or a cache dir must be provided")
 }
 
+/// The guest's input for a block: the block input, then, for a block with transactions, the
+/// hints its sender check reads.
+pub fn guest_stdin<P: NodePrimitives + IntoInput>(input: &ClientExecutorInput<P>) -> ZKMStdin {
+    let mut stdin = ZKMStdin::new();
+    stdin.write_vec(bincode::serialize(input).unwrap());
+    let hints = P::sender_hints(&input.current_block);
+    if !hints.is_empty() {
+        stdin.write_vec(hints);
+    }
+    stdin
+}
+
 pub trait BlockExecutor<C: ExecutorComponents> {
     #[allow(async_fn_in_trait)]
     async fn execute(&self, block_number: u64) -> eyre::Result<()>;
@@ -81,10 +93,7 @@ pub trait BlockExecutor<C: ExecutorComponents> {
         hooks: &C::Hooks,
         prove_mode: Option<ZKMProofKind>,
     ) -> eyre::Result<()> {
-        let mut stdin = ZKMStdin::new();
-        let buffer = bincode::serialize(&client_input).unwrap();
-
-        stdin.write_vec(buffer);
+        let stdin = guest_stdin(&client_input);
 
         // Generate the proof.
         if let Some(prove_mode) = prove_mode {

@@ -10,6 +10,9 @@ pub mod error;
 pub mod executor;
 pub mod hashed_keys;
 pub mod precompiles;
+pub mod sender_hints;
+#[cfg(target_os = "zkvm")]
+mod senders;
 pub mod tracking;
 
 mod into_primitives;

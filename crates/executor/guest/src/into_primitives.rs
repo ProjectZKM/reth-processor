@@ -14,7 +14,8 @@ use reth_ethereum_consensus::EthBeaconConsensus;
 use reth_ethereum_primitives::EthPrimitives;
 use reth_execution_types::BlockExecutionOutput;
 use reth_primitives_traits::{
-    receipt::gas_spent_by_transactions, GotExpected, NodePrimitives, RecoveredBlock, SealedHeader,
+    receipt::gas_spent_by_transactions, transaction::signed::RecoveryError, Block as _,
+    GotExpected, NodePrimitives, RecoveredBlock, SealedHeader,
 };
 
 use crate::hashed_keys::{hashed_address, hashed_slot};
@@ -27,10 +28,21 @@ pub trait IntoPrimitives<N: Network>: NodePrimitives {
 
 pub trait FromInput: NodePrimitives {
     fn from_input_block(block: Block<Self::SignedTx>) -> Self::Block;
+
+    /// The block with the sender of each transaction, or an error if one cannot be recovered.
+    fn recover_senders(block: Self::Block) -> Result<RecoveredBlock<Self::Block>, RecoveryError> {
+        block.try_into_recovered().map_err(|_| RecoveryError::new())
+    }
 }
 
 pub trait IntoInput: NodePrimitives {
     fn into_input_block(block: Self::Block) -> Block<Self::SignedTx>;
+
+    /// The second buffer of the guest's input, the hints [`FromInput::recover_senders`] checks
+    /// the senders with; empty when it takes none.
+    fn sender_hints(_block: &Block<Self::SignedTx>) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 pub trait BlockValidator<CS>: NodePrimitives {
@@ -72,11 +84,43 @@ impl FromInput for EthPrimitives {
     fn from_input_block(block: Block<Self::SignedTx>) -> Self::Block {
         block
     }
+
+    /// The senders checked together ([`crate::senders`]); a transaction the batch does not
+    /// vouch for is recovered on its own.
+    #[cfg(target_os = "zkvm")]
+    fn recover_senders(block: Self::Block) -> Result<RecoveredBlock<Self::Block>, RecoveryError> {
+        let signatures: Vec<_> = block
+            .body
+            .transactions
+            .iter()
+            .map(|tx| (tx.signature(), tx.signature_hash()))
+            .collect();
+        let checked = crate::senders::recover(&signatures);
+        let senders = block
+            .body
+            .transactions
+            .iter()
+            .zip(checked)
+            .map(|(tx, sender)| {
+                sender.map_or_else(
+                    || alloy_consensus::transaction::SignerRecoverable::recover_signer(tx),
+                    Ok,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RecoveredBlock::new_unhashed(block, senders))
+    }
 }
 
 impl IntoInput for EthPrimitives {
     fn into_input_block(block: Self::Block) -> Block<Self::SignedTx> {
         block
+    }
+
+    fn sender_hints(block: &Block<Self::SignedTx>) -> Vec<u8> {
+        crate::sender_hints::sender_hints(
+            block.body.transactions.iter().map(|tx| (tx.signature(), tx.signature_hash())),
+        )
     }
 }
 
