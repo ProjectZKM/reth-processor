@@ -58,10 +58,15 @@ k256 = { version = "0.13.4", default-features = false, features = ["ecdsa"] }
 zkm-lib = { git = "https://github.com/ProjectZKM/Ziren", rev = "1e4e4ec775c4f57b74ed7bbb21b3e70f475e0c70" }
 bn = { git = "https://github.com/ziren-patches/bn", branch = "patch-0.6.0", package = "substrate-bn" }
 
+[dev-dependencies]
+alloy-rlp.workspace = true
+
 [features]
 # Cycle-tracker spans around every precompile call in the zkVM (profiling only:
 # the wrapper turns the precompile set into a map probed on every call).
 precompile-tracking = []
+# The executor that prints a cycle span around every opcode, in the zkVM (profiling only).
+opcode-tracking = []
 optimism = [
     "dep:op-alloy-network",
     "dep:op-alloy-rpc-types",

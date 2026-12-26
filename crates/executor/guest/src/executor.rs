@@ -14,13 +14,14 @@ use reth_primitives_traits::{Block, NodePrimitives, RecoveredBlock, SealedHeader
 use revm::{database::WrapDatabaseRef, install_crypto};
 use revm_primitives::Address;
 
+#[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
+use crate::tracking::OpCodesTrackingBlockExecutor;
 use crate::{
     custom::{CustomCrypto, CustomEvmFactory},
     error::ClientError,
     hashed_keys::MemoKeyHasher,
     into_primitives::FromInput,
     io::{ClientExecutorInput, TrieDB, WitnessInput},
-    tracking::OpCodesTrackingBlockExecutor,
     BlockValidator,
 };
 
@@ -222,8 +223,12 @@ impl OpClientExecutor {
     }
 }
 
+/// Runs the block.  The executor that prints a cycle span around every opcode is a second
+/// copy of the whole EVM: the guest has it only with the feature `opcode-tracking`, and without
+/// it runs the block the usual way, with the same result.
 enum BlockExecutor<'a, C> {
     Basic(BasicBlockExecutor<C, WrapDatabaseRef<TrieDB<'a>>>),
+    #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
     OpcodeTracking(OpCodesTrackingBlockExecutor<C, WrapDatabaseRef<TrieDB<'a>>>),
 }
 
@@ -234,11 +239,13 @@ impl<'a, C: ConfigureEvm> BlockExecutor<'a, C> {
         opcode_tracking: bool,
         _chain_id: u64,
     ) -> Self {
+        #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
         if opcode_tracking {
-            Self::OpcodeTracking(OpCodesTrackingBlockExecutor::new(strategy_factory, db))
-        } else {
-            Self::Basic(BasicBlockExecutor::new(strategy_factory, db))
+            return Self::OpcodeTracking(OpCodesTrackingBlockExecutor::new(strategy_factory, db));
         }
+        #[cfg(not(any(not(target_os = "zkvm"), feature = "opcode-tracking")))]
+        let _ = opcode_tracking;
+        Self::Basic(BasicBlockExecutor::new(strategy_factory, db))
     }
 }
 
@@ -262,6 +269,7 @@ where
     > {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.execute_one(block),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.execute_one(block)
             }
@@ -287,6 +295,7 @@ where
             BlockExecutor::Basic(basic_block_executor) => {
                 basic_block_executor.execute_one_with_state_hook(block, state_hook)
             }
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.execute_one_with_state_hook(block, state_hook)
             }
@@ -296,6 +305,7 @@ where
     fn into_state(self) -> revm::database::State<WrapDatabaseRef<TrieDB<'a>>> {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.into_state(),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.into_state()
             }
@@ -305,6 +315,7 @@ where
     fn size_hint(&self) -> usize {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.size_hint(),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.size_hint()
             }

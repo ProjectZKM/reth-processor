@@ -84,7 +84,7 @@ impl<const W: usize, const N: usize> Memo<W, N> {
     /// which the memo then holds in place of the entry's earlier key.  The
     /// keys are compared word by word in line (the array comparison is a
     /// `memcmp` call).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn digest(&mut self, key: [u32; W], hash: impl FnOnce() -> B256) -> B256 {
         let entry = unsafe { &mut *self.entries.add(Self::index(&key)) };
         let differing = entry.key.iter().zip(&key).fold(0, |bits, (a, b)| bits | (a ^ b));
@@ -122,7 +122,7 @@ mod memo {
     /// The memo in the table of `cell`, which is taken from the heap on the
     /// first call.  The guest has one thread and a hash does not come back
     /// here, so a table has one memo in use at a time.
-    #[inline]
+    #[inline(always)]
     fn memo<const W: usize, const N: usize>(cell: &Cell<*mut Entry<W>>) -> Memo<W, N> {
         let mut entries = cell.get();
         if entries.is_null() {
@@ -132,12 +132,14 @@ mod memo {
         unsafe { Memo::over(entries) }
     }
 
+    #[inline(always)]
     pub(super) fn address(address: Address) -> B256 {
         ADDRESSES.with(|cell| {
             memo::<5, 4096>(cell).digest(words(address.as_slice()), || keccak256(address))
         })
     }
 
+    #[inline(always)]
     pub(super) fn slot(slot: B256) -> B256 {
         SLOTS.with(|cell| memo::<8, 8192>(cell).digest(words(slot.as_slice()), || keccak256(slot)))
     }

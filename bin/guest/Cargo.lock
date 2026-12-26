@@ -2979,6 +2979,7 @@ dependencies = [
  "guest-executor",
  "log",
  "revm-interpreter",
+ "revm-precompile",
  "revm-primitives",
  "tracing",
  "zkm-zkvm",
@@ -3367,7 +3368,7 @@ dependencies = [
 [[package]]
 name = "revm"
 version = "31.0.2"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "revm-bytecode",
  "revm-context",
@@ -3385,7 +3386,7 @@ dependencies = [
 [[package]]
 name = "revm-bytecode"
 version = "7.1.1"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "bitvec",
  "phf",
@@ -3396,7 +3397,7 @@ dependencies = [
 [[package]]
 name = "revm-context"
 version = "11.0.2"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "alloy-consensus 1.0.41",
  "bitvec",
@@ -3413,7 +3414,7 @@ dependencies = [
 [[package]]
 name = "revm-context-interface"
 version = "12.0.1"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "alloy-consensus 1.0.41",
  "alloy-eip2930",
@@ -3429,7 +3430,7 @@ dependencies = [
 [[package]]
 name = "revm-database"
 version = "9.0.6"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "alloy-eips 1.0.41",
  "revm-bytecode",
@@ -3442,7 +3443,7 @@ dependencies = [
 [[package]]
 name = "revm-database-interface"
 version = "8.0.5"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "auto_impl",
  "either",
@@ -3454,7 +3455,7 @@ dependencies = [
 [[package]]
 name = "revm-handler"
 version = "12.0.2"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "auto_impl",
  "derive-where",
@@ -3472,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "revm-inspector"
 version = "12.0.2"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "auto_impl",
  "either",
@@ -3488,7 +3489,7 @@ dependencies = [
 [[package]]
 name = "revm-interpreter"
 version = "29.0.1"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "revm-bytecode",
  "revm-context-interface",
@@ -3500,7 +3501,7 @@ dependencies = [
 [[package]]
 name = "revm-precompile"
 version = "29.0.1"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "ark-bls12-381",
  "ark-bn254",
@@ -3521,7 +3522,7 @@ dependencies = [
 [[package]]
 name = "revm-primitives"
 version = "21.0.2"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "alloy-primitives",
  "num_enum",
@@ -3532,7 +3533,7 @@ dependencies = [
 [[package]]
 name = "revm-state"
 version = "8.1.1"
-source = "git+https://github.com/ziren-patches/revm?rev=155fde756d038b42b4a8cbd19c4633d012718e83#155fde756d038b42b4a8cbd19c4633d012718e83"
+source = "git+https://github.com/ziren-patches/revm?rev=485743c3ea4c7fbc7f3f81f0b735d6131e281b51#485743c3ea4c7fbc7f3f81f0b735d6131e281b51"
 dependencies = [
  "bitflags",
  "revm-bytecode",
@@ -4586,7 +4587,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?rev=daf242aa2a758dd4c06652701994c47608657ed0#daf242aa2a758dd4c06652701994c47608657ed0"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=512cc8c957f97330e96f92f598721b44fb6c2d37#512cc8c957f97330e96f92f598721b44fb6c2d37"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -4599,7 +4600,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?rev=daf242aa2a758dd4c06652701994c47608657ed0#daf242aa2a758dd4c06652701994c47608657ed0"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=512cc8c957f97330e96f92f598721b44fb6c2d37#512cc8c957f97330e96f92f598721b44fb6c2d37"
 dependencies = [
  "bincode",
  "blake3",
@@ -4619,7 +4620,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/ProjectZKM//Ziren?rev=daf242aa2a758dd4c06652701994c47608657ed0#daf242aa2a758dd4c06652701994c47608657ed0"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=512cc8c957f97330e96f92f598721b44fb6c2d37#512cc8c957f97330e96f92f598721b44fb6c2d37"
 dependencies = [
  "bincode",
  "cfg-if",
