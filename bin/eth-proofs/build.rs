@@ -1,13 +1,15 @@
 use zkm_build::{build_program_with_args, BuildArgs};
 
 /// Codegen options for the MIPS guest: the delay-slot filler also searches forward and into
-/// successor blocks, and the inliner takes larger callees. The threshold keeps the program
-/// under 2^20 instructions, the height of the program table proved in every shard, and its
-/// image under the 2^20 words that `check_guest_image` warns about.
-const GUEST_CODEGEN: [&str; 3] = [
+/// successor blocks, the inliner takes larger callees, and the scheduler before register
+/// allocation weighs register pressure against latency (`list-hybrid`). The threshold keeps
+/// the program under 2^20 instructions, the height of the program table proved in every
+/// shard, and its image under the 2^20 words that `check_guest_image` warns about.
+const GUEST_CODEGEN: [&str; 4] = [
     "llvm-args=-disable-mips-df-forward-search=false",
     "llvm-args=-disable-mips-df-succbb-search=false",
-    "llvm-args=-inline-threshold=600",
+    "llvm-args=-inline-threshold=700",
+    "llvm-args=-pre-RA-sched=list-hybrid",
 ];
 
 include!("../guest_image.rs");

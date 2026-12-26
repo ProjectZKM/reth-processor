@@ -52,18 +52,18 @@ tracing = { version = "0.1", features = ["max_level_off", "release_max_level_off
 
 [patch.crates-io]
 ruint = { git = "https://github.com/ziren-patches/ruint", branch = "patch-1.17.0" }
-revm = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-bytecode = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-context = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-context-interface = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-database = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-database-interface = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-handler = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-inspector = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-interpreter = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-precompile = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-primitives = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
-revm-state = { git = "https://github.com/ziren-patches/revm", rev = "d41e03cfb490ed207aa2fa1d54d901f0425e8f6d" }
+revm = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-bytecode = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-context = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-context-interface = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-database = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-database-interface = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-handler = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-inspector = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-interpreter = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-precompile = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-primitives = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
+revm-state = { git = "https://github.com/ziren-patches/revm", rev = "155fde756d038b42b4a8cbd19c4633d012718e83" }
 # Precompile patches, and the revm workspace with its 32-bit interpreter
 # fast paths (gas, stack exchange, memory words), cheaper jumps (JUMPDEST
 # folded into the jump, PUSH2 + JUMP / JUMPI run as one instruction) and the
@@ -75,7 +75,7 @@ p256 = { git = "https://github.com/ziren-patches/elliptic-curves", branch = "pat
 alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", package = "alloy-primitives", branch = "patch-alloy-primitives-1.4.1-hasher" }
 
 # The guest's zkvm crates come from one revision of Ziren, its main at
-# 39a1a1f0, a later one than the host and the client crates use.  Every
+# daf242aa, a later one than the host and the client crates use.  Every
 # zkm-zkvm / zkm-lib in the graph (the precompile patches declare their own, unbranched)
 # resolves to this one source, so there is exactly one global allocator and
 # the word-wise memcmp / zero-copy keccak reach every caller; the build
@@ -83,5 +83,5 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 # copy of either.  A patch must name another source than the one it replaces,
 # which the doubled slash in the URL provides.
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
-zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "39a1a1f0891b8f817f4b27d00eb23a08aca929cb" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "daf242aa2a758dd4c06652701994c47608657ed0" }
+zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "daf242aa2a758dd4c06652701994c47608657ed0" }

@@ -22,7 +22,7 @@ alloy-rpc-types.workspace = true
 alloy-rpc-types-debug = {workspace = true, optional = true }
 
 [target.'cfg(target_os = "zkvm")'.dependencies]
-zkm-lib = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-lib = { git = "https://github.com/ProjectZKM/Ziren", rev = "1e4e4ec775c4f57b74ed7bbb21b3e70f475e0c70" }
 
 [dev-dependencies]
 hex-literal.workspace = true

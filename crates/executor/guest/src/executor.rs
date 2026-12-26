@@ -70,9 +70,10 @@ where
             BlockExecutor::new(self.evm_config.clone(), db, input.opcode_tracking, chain_id);
 
         let block = profile_report!(RECOVER_SENDERS, {
-            C::Primitives::from_input_block(input.current_block.clone())
-                .try_into_recovered()
-                .map_err(|_| ClientError::SignatureRecoveryFailed)
+            C::Primitives::recover_senders(C::Primitives::from_input_block(
+                input.current_block.clone(),
+            ))
+            .map_err(|_| ClientError::SignatureRecoveryFailed)
         })?;
 
         let execution_output =
