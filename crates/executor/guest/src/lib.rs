@@ -5,6 +5,8 @@
 pub mod io;
 #[macro_use]
 mod utils;
+#[cfg(target_os = "zkvm")]
+mod curve;
 pub mod custom;
 pub mod error;
 pub mod executor;
