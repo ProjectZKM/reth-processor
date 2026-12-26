@@ -6,7 +6,10 @@ use alloy_network::BlockResponse;
 use alloy_primitives::{Bloom, Sealable};
 use alloy_provider::{Network, Provider};
 use guest_executor::{
-    custom::CustomEvmFactory, io::ClientExecutorInput, BlockValidator, IntoInput, IntoPrimitives,
+    custom::{CustomEvmFactory, RecordingCrypto},
+    io::ClientExecutorInput,
+    sender_hints::recording_calls,
+    BlockValidator, IntoInput, IntoPrimitives,
 };
 use primitives::genesis::Genesis;
 use reth_chainspec::ChainSpec;
@@ -155,7 +158,9 @@ impl<C: ConfigureEvm, CS> HostExecutor<C, CS> {
         )?;
 
         tracing::info!("[{}] execute block", block_number);
-        let execution_output = block_executor.execute(&block)?;
+        revm::install_crypto(RecordingCrypto);
+        let (execution_output, recovery_hints) = recording_calls(|| block_executor.execute(&block));
+        let execution_output = execution_output?;
 
         // Validate the block post execution.
         tracing::info!("[{}] validating the block post execution", block_number);
@@ -250,6 +255,7 @@ impl<C: ConfigureEvm, CS> HostExecutor<C, CS> {
             genesis,
             custom_beneficiary,
             opcode_tracking,
+            recovery_hints,
         };
         tracing::info!("[{}] successfully generated client input", block_number);
 

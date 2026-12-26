@@ -221,6 +221,23 @@ impl Crypto for CustomCrypto {
         crate::precompiles::bls12_381_fp2_to_g2(fp2)
     }
 
+    fn secp256k1_ecrecover(
+        &self,
+        sig: &[u8; 64],
+        recid: u8,
+        msg: &[u8; 32],
+    ) -> Result<[u8; 32], PrecompileError> {
+        #[cfg(target_os = "zkvm")]
+        {
+            if let Some(address) = crate::senders::ecrecover(sig, recid == 1, msg) {
+                return Ok(address.into_word().0);
+            }
+            revm::precompile::DefaultCrypto.secp256k1_ecrecover(sig, recid, msg)
+        }
+        #[cfg(not(target_os = "zkvm"))]
+        crate::sender_hints::recorded_ecrecover(sig, recid, msg)
+    }
+
     fn modexp(&self, base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, PrecompileError> {
         Ok(crate::precompiles::modexp(base, exp, modulus))
     }
@@ -236,5 +253,23 @@ impl Crypto for CustomCrypto {
             return Err(PrecompileError::BlobVerifyKzgProofFailed);
         }
         Ok(())
+    }
+}
+
+/// revm's default provider, with the `ecrecover` calls of a thread that records
+/// ([`crate::sender_hints::recording_calls`]) recorded: what the host runs a block with.
+#[cfg(not(target_os = "zkvm"))]
+#[derive(Clone, Copy, Debug)]
+pub struct RecordingCrypto;
+
+#[cfg(not(target_os = "zkvm"))]
+impl Crypto for RecordingCrypto {
+    fn secp256k1_ecrecover(
+        &self,
+        sig: &[u8; 64],
+        recid: u8,
+        msg: &[u8; 32],
+    ) -> Result<[u8; 32], PrecompileError> {
+        crate::sender_hints::recorded_ecrecover(sig, recid, msg)
     }
 }

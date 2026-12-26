@@ -75,6 +75,9 @@ pub struct ClientExecutorInput<P: NodePrimitives> {
     pub custom_beneficiary: Option<Address>,
     /// Whether to track the cycle count of opcodes.
     pub opcode_tracking: bool,
+    /// The hints of the block's `ecrecover` calls ([`crate::sender_hints`]), which the host
+    /// writes after those of the senders; empty in what the guest reads.
+    pub recovery_hints: Vec<u8>,
 }
 
 /// Zeros up to a multiple of four bytes from the start of `out`.
@@ -104,6 +107,7 @@ impl<P: NodePrimitives> ClientExecutorInput<P> {
             pad(&mut streams);
             *bytes = Bytes::new();
         }
+        input.recovery_hints = Vec::new();
         (bincode::serialize(&input).expect("the input serializes"), streams)
     }
 

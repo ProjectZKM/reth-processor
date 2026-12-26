@@ -217,6 +217,7 @@ fn input(block: Block) -> EthClientExecutorInput {
         genesis: Genesis::Mainnet,
         custom_beneficiary: None,
         opcode_tracking: false,
+        recovery_hints: vec![],
     }
 }
 

@@ -1,11 +1,19 @@
 //! Converts a saved input whose witness streams have a tag byte before every node, the format
-//! before the word-aligned one, to the guest's stdin: `convert_input IN OUT`.
+//! before the word-aligned one, to the guest's stdin: `convert_input IN OUT`. The block is run
+//! for the hints of its `ecrecover` calls.
 //!
 //! `IN` is a block input, bare or as the first of the buffers of the prover's stdin (a count,
 //! then each buffer with its length). `OUT` is the stdin that the host writes for the block.
 
+use std::sync::Arc;
+
 use alloy_primitives::Bytes;
-use guest_executor::{io::EthClientExecutorInput, IntoInput};
+use guest_executor::{
+    executor::EthClientExecutor,
+    io::{map_seed, EthClientExecutorInput},
+    sender_hints::recording_calls,
+    IntoInput,
+};
 use reth_ethereum_primitives::EthPrimitives;
 
 /// Copies the entry at `pos` of the tagged stream `old`, the bytes `1, varint(len), rlp` of a
@@ -71,15 +79,24 @@ fn main() {
         Ok(buffers) if (1..=2).contains(&buffers.len()) => buffers.into_iter().next().expect("one"),
         _ => raw,
     };
+    let mut block = block;
+    block.extend_from_slice(&0u64.to_le_bytes());
     let mut input: EthClientExecutorInput = bincode::deserialize(&block).expect("a block input");
     input.parent_state.state_nodes = stream(&input.parent_state.state_nodes);
     for storage in &mut input.parent_state.storage {
         storage.nodes = stream(&storage.nodes);
     }
+    let executor = EthClientExecutor::eth(
+        Arc::new((&input.genesis).try_into().expect("a chain")),
+        input.custom_beneficiary,
+    );
+    let (result, recovery_hints) = recording_calls(|| executor.execute(input.clone()));
+    result.expect("the block runs");
     let (bytes, streams) = input.detach();
-    let mut out = vec![guest_executor::io::map_seed(), bytes, streams];
-    let hints = EthPrimitives::sender_hints(&input.current_block);
+    let mut out = vec![map_seed(), bytes, streams];
+    let mut hints = EthPrimitives::sender_hints(&input.current_block);
     if !hints.is_empty() {
+        hints.extend_from_slice(&recovery_hints);
         out.push(hints);
     }
     std::fs::write(&args[2], bincode::serialize(&out).expect("serialize")).expect("write");

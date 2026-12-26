@@ -68,16 +68,17 @@ where
 }
 
 /// The guest's input for a block: the seed of its maps, the two buffers of the block input
-/// ([`ClientExecutorInput::detach`]), then, for a block with transactions, the hints its sender
-/// check reads.
+/// ([`ClientExecutorInput::detach`]), then, for a block with transactions, the hints of its
+/// senders and of its `ecrecover` calls.
 pub fn guest_stdin<P: NodePrimitives + IntoInput>(input: &ClientExecutorInput<P>) -> ZKMStdin {
     let mut stdin = ZKMStdin::new();
     stdin.write_vec(map_seed());
     let (input_bytes, streams) = input.detach();
     stdin.write_vec(input_bytes);
     stdin.write_vec(streams);
-    let hints = P::sender_hints(&input.current_block);
+    let mut hints = P::sender_hints(&input.current_block);
     if !hints.is_empty() {
+        hints.extend_from_slice(&input.recovery_hints);
         stdin.write_vec(hints);
     }
     stdin

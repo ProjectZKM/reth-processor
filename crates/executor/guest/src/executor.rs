@@ -82,6 +82,8 @@ where
 
         let execution_output =
             profile_report!(BLOCK_EXECUTION, { block_executor.execute(&block) })?;
+        #[cfg(target_os = "zkvm")]
+        profile_report!(RECOVER_SENDERS, { crate::senders::check_recoveries() });
 
         // Validate the block post execution.
         let checked_bloom = profile_report!(VALIDATE_EXECUTION, {
