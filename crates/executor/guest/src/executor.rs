@@ -10,7 +10,7 @@ use reth_evm::{
 };
 use reth_evm_ethereum::EthEvmConfig;
 use reth_execution_types::ExecutionOutcome;
-use reth_primitives_traits::Block;
+use reth_primitives_traits::{Block, NodePrimitives, RecoveredBlock, SealedHeader};
 use revm::{database::WrapDatabaseRef, install_crypto};
 use revm_primitives::Address;
 
@@ -27,6 +27,7 @@ use crate::{
 pub const DESERIALZE_INPUTS: &str = "deserialize inputs";
 pub const INIT_WITNESS_DB: &str = "initialize witness db";
 pub const RECOVER_SENDERS: &str = "recover senders";
+pub const VALIDATE_BLOCK: &str = "validate block";
 pub const BLOCK_EXECUTION: &str = "block execution";
 pub const VALIDATE_EXECUTION: &str = "validate block post-execution";
 pub const ACCRUE_LOG_BLOOM: &str = "accrue logs bloom";
@@ -75,6 +76,8 @@ where
             ))
             .map_err(|_| ClientError::SignatureRecoveryFailed)
         })?;
+
+        profile_report!(VALIDATE_BLOCK, { self.validate(&block, &sealed_headers) })?;
 
         let execution_output =
             profile_report!(BLOCK_EXECUTION, { block_executor.execute(&block) })?;
@@ -154,6 +157,31 @@ where
         discard(executor_outcome);
 
         Ok((header, parent_state_root))
+    }
+
+    /// Checks everything the block hash commits to that the execution does not: the header by
+    /// itself, the body against it, and the header against its parent.
+    ///
+    /// The execution binds the state root, the receipts root, the bloom, the gas used and the
+    /// requests hash. It takes the transactions, the withdrawals and the block's environment
+    /// from the input as they are, so without these checks the hash could be that of a header
+    /// with, say, the withdrawals root of one list and the state after another.
+    ///
+    /// `sealed_headers` are those that [`WitnessInput::witness_db`] linked by their hashes,
+    /// the block's own last. The one before it is the parent: its hash is the block's
+    /// `parent_hash` and its state root is that of the witness. The parent and the headers
+    /// before it are not validated further, they are the claim of the proofs of their blocks.
+    fn validate(
+        &self,
+        block: &RecoveredBlock<<C::Primitives as NodePrimitives>::Block>,
+        sealed_headers: &[SealedHeader],
+    ) -> Result<(), ClientError> {
+        C::Primitives::validate_block(block, self.chain_spec.clone())?;
+        let [.., parent, header] = sealed_headers else {
+            return Err(ClientError::InvalidWitness("no parent header".into()));
+        };
+        C::Primitives::validate_header_against_parent(header, parent, self.chain_spec.clone())?;
+        Ok(())
     }
 }
 

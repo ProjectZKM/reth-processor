@@ -143,11 +143,14 @@ impl<C: ConfigureEvm, CS> HostExecutor<C, CS> {
             .try_into_recovered()
             .map_err(|_| HostError::FailedToRecoverSenders)?;
 
-        // Validate the block header.
-        C::Primitives::validate_header(
+        C::Primitives::validate_block(&block, self.chain_spec.clone())?;
+        C::Primitives::validate_header_against_parent(
             &SealedHeader::seal_slow(C::Primitives::into_consensus_header(
                 rpc_block.header().clone(),
             )),
+            &SealedHeader::seal_slow(
+                C::Primitives::into_input_block(previous_block.clone()).header,
+            ),
             self.chain_spec.clone(),
         )?;
 

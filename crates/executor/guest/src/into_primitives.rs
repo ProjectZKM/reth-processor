@@ -8,7 +8,7 @@ use alloy_network::{Ethereum, Network};
 use alloy_primitives::{Bloom, BloomInput, Log};
 use reth_chainspec::{ChainSpec, EthChainSpec, EthereumHardforks, NamedChain};
 use reth_consensus::HeaderValidator;
-use reth_consensus_common::validation::validate_body_against_header;
+use reth_consensus_common::validation::validate_block_pre_execution;
 use reth_errors::ConsensusError;
 use reth_ethereum_consensus::EthBeaconConsensus;
 use reth_ethereum_primitives::EthPrimitives;
@@ -48,6 +48,8 @@ pub trait IntoInput: NodePrimitives {
 pub trait BlockValidator<CS>: NodePrimitives {
     fn validate_header(header: &SealedHeader, chain_spec: Arc<CS>) -> Result<(), ConsensusError>;
 
+    /// Checks the header by itself and the body against it: the roots of the transactions and
+    /// the withdrawals, the ommers and what else of the body the header states.
     fn validate_block(
         block: &RecoveredBlock<Self::Block>,
         chain_spec: Arc<CS>,
@@ -159,9 +161,7 @@ impl BlockValidator<ChainSpec> for EthPrimitives {
     ) -> Result<(), ConsensusError> {
         Self::validate_header(recovered.sealed_header(), chain_spec.clone())?;
 
-        validate_body_against_header(recovered.body(), recovered.header())?;
-
-        Ok(())
+        validate_block_pre_execution(recovered.sealed_block(), &chain_spec)
     }
 
     fn validate_header_against_parent(
