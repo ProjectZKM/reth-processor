@@ -997,7 +997,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/ziren-patches/bls12_381?branch=patch-0.8.0#bcf9397426410acc171ad625416b508dc913be8e"
+source = "git+https://github.com/ziren-patches/bls12_381?branch=patch-0.8.0#cf871ea6a81cb8adb504e5c23e024673191e7a4f"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -2087,7 +2087,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-k256-0.13.4#8266b228a39402a0ba68d644b7f26b85b5112fe3"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-k256-0.13.4#efb34a086e102cbfb9fbe4d899a3c6face56de9b"
 dependencies = [
  "cfg-if",
  "ecdsa",
@@ -2408,7 +2408,7 @@ dependencies = [
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#a6f1a1fb07020d00f627725a20dc336983be3946"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#ffc2601713d44e7171751c6f313449c7a3d12f4d"
 dependencies = [
  "ecdsa",
  "elliptic-curve",
@@ -2722,7 +2722,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#a6f1a1fb07020d00f627725a20dc336983be3946"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#ffc2601713d44e7171751c6f313449c7a3d12f4d"
 dependencies = [
  "elliptic-curve",
 ]
