@@ -188,7 +188,10 @@ extern "C" {
 /// Panics if the padding is missing or not zero.
 fn jump_table(padded: &[u8], len: usize) -> Vec<u8> {
     assert!(len + RawCode::PADDING <= padded.len());
-    assert!(padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0), "code padding is not zero");
+    assert!(
+        padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0),
+        "code padding is not zero"
+    );
     let mut table = vec![0u8; len.div_ceil(8)];
     #[cfg(target_os = "zkvm")]
     unsafe {
@@ -241,20 +244,19 @@ impl<'a> TrieDB<'a> {
     }
 }
 
-/// The system address used for system calls.
-const SYSTEM_ADDRESS: Address =
-    alloy_primitives::address!("0xfffffffffffffffffffffffffffffffffffffffe");
-
 impl DatabaseRef for TrieDB<'_> {
     /// The database error type.
     type Error = ProviderError;
 
     /// Get basic account information.
+    ///
+    /// Every address is looked up in the trie, `0xff..fe`, the caller of the system calls, like
+    /// any other: it is an account that transactions can pay and read, and a system call does
+    /// not load it.
+    ///
+    /// # Panics
+    /// Panics if the witness does not resolve the path of the account.
     fn basic_ref(&self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        if address == SYSTEM_ADDRESS {
-            return Ok(Some(AccountInfo::default()))
-        }
-
         let hashed_address = hashed_address(address);
         let hashed_address = hashed_address.as_slice();
 

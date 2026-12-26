@@ -11,16 +11,16 @@ use alloy_consensus::{
     BlockBody, Header, SignableTransaction, TxEip1559, TxReceipt, EMPTY_OMMER_ROOT_HASH,
 };
 use alloy_primitives::{
-    address, keccak256, Address, Bloom, Bytes, Signature, TxKind, B256, B64, U256,
+    address, keccak256, map::HashMap, Address, Bloom, Bytes, Signature, TxKind, B256, B64, U256,
 };
 use guest_executor::{
     custom::CustomEvmFactory,
     error::ClientError,
     executor::EthClientExecutor,
-    io::{EthClientExecutorInput, RawCode},
+    io::{EthClientExecutorInput, RawCode, TrieDB},
 };
 use k256::ecdsa::SigningKey;
-use mpt::EthereumState;
+use mpt::{ArenaState, EthereumState};
 use primitives::genesis::Genesis;
 use reth_chainspec::{ChainSpec, EthChainSpec};
 use reth_consensus::ConsensusError;
@@ -32,6 +32,7 @@ use reth_trie::{HashedPostState, KeccakKeyHasher, TrieAccount, EMPTY_ROOT_HASH};
 use revm::{
     database::{CacheDB, EmptyDB},
     state::{AccountInfo, Bytecode},
+    DatabaseRef,
 };
 
 /// The caller of the system calls, an account with a balance on mainnet.
@@ -348,4 +349,47 @@ fn the_parent_is_the_header_of_the_parent_hash_and_the_witness() {
     other_state.current_block.header.parent_hash = other_state.ancestor_headers[0].hash_slow();
     let error = run(other_state).unwrap_err();
     assert!(matches!(error, ClientError::MismatchedStateRoot), "{error}");
+}
+
+/// A block that pays the caller of the system calls, reads its balance and its code hash, and
+/// destroys a contract in its favour.
+#[test]
+fn the_system_address_is_an_account_like_any_other() {
+    let mut block = block(vec![
+        sign(0, transaction(0, SYSTEM, 1, 21_000)),
+        sign(1, transaction(0, PROBE, 0, 100_000)),
+        sign(2, transaction(0, DESTROYED, 0, 100_000)),
+        sign(3, transaction(0, PROBE, 0, 100_000)),
+    ]);
+    let after = seal(&mut block);
+    let account = |address: Address| {
+        after.state_trie.get_rlp::<TrieAccount>(keccak256(address).as_slice()).unwrap().unwrap()
+    };
+    assert_eq!(account(SYSTEM).balance, U256::from(42 + 1 + 5));
+    let probe = &after.storage_tries[&keccak256(PROBE)];
+    let slot = |i: u8| {
+        probe.get_rlp::<U256>(keccak256(B256::with_last_byte(i)).as_slice()).unwrap().unwrap()
+    };
+    assert_eq!(slot(0), U256::from(48));
+    assert_eq!(slot(1), U256::from_be_bytes(keccak256([]).0));
+
+    let hash = block.header.hash_slow();
+    assert_eq!(run(input(block)).unwrap(), hash);
+}
+
+#[test]
+fn the_database_reads_the_system_address_from_the_trie() {
+    let state = ArenaState::from_witness(&state().to_witness_state()).unwrap();
+    let db = TrieDB::new(&state, HashMap::default(), HashMap::default());
+    assert_eq!(db.basic_ref(SYSTEM).unwrap().unwrap().balance, U256::from(42));
+    assert_eq!(db.basic_ref(Address::repeat_byte(0x77)).unwrap(), None);
+}
+
+/// A witness that leaves the path of the system address out is an error, not an empty account.
+#[test]
+#[should_panic(expected = "NodeNotResolved")]
+fn an_unresolved_system_address_is_an_error() {
+    let digest = EthereumState::from_proofs(state().state_root(), &HashMap::default()).unwrap();
+    let state = ArenaState::from_witness(&digest.to_witness_state()).unwrap();
+    let _ = TrieDB::new(&state, HashMap::default(), HashMap::default()).basic_ref(SYSTEM);
 }
