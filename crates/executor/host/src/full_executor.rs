@@ -9,7 +9,10 @@ use crate::{Config, ExecutionHooks, ExecutorComponents, HostExecutor};
 use alloy_provider::Provider;
 use either::Either;
 use eyre::bail;
-use guest_executor::{io::ClientExecutorInput, IntoInput};
+use guest_executor::{
+    io::{map_seed, ClientExecutorInput},
+    IntoInput,
+};
 use reth_primitives_traits::NodePrimitives;
 use revm_primitives::B256;
 use serde::de::DeserializeOwned;
@@ -64,10 +67,11 @@ where
     bail!("Either a RPC URL or a cache dir must be provided")
 }
 
-/// The guest's input for a block: the block input, then, for a block with transactions, the
-/// hints its sender check reads.
+/// The guest's input for a block: the seed of its maps, the block input, then, for a block with
+/// transactions, the hints its sender check reads.
 pub fn guest_stdin<P: NodePrimitives + IntoInput>(input: &ClientExecutorInput<P>) -> ZKMStdin {
     let mut stdin = ZKMStdin::new();
+    stdin.write_vec(map_seed());
     stdin.write_vec(bincode::serialize(input).unwrap());
     let hints = P::sender_hints(&input.current_block);
     if !hints.is_empty() {

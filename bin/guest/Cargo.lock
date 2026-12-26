@@ -308,7 +308,7 @@ dependencies = [
 [[package]]
 name = "alloy-primitives"
 version = "1.4.1"
-source = "git+https://github.com/ziren-patches/core.git?branch=patch-alloy-primitives-1.4.1-hasher#8846a1c3b6f6595020ab4189034a6f463ffbffc7"
+source = "git+https://github.com/ziren-patches/core.git?branch=patch-alloy-primitives-1.4.1-hasher#9aac1c53fe432146506d70312f1dd061b3991490"
 dependencies = [
  "alloy-rlp",
  "bytes",
@@ -2979,6 +2979,7 @@ dependencies = [
  "guest-executor",
  "log",
  "revm-interpreter",
+ "revm-primitives",
  "tracing",
  "zkm-zkvm",
 ]

@@ -1,10 +1,14 @@
-//! Adds the sender hints to a saved guest input: `add_sender_hints IN OUT`.
+//! Adds the map seed and the sender hints to a saved guest input: `add_sender_hints IN OUT`.
 //!
 //! `IN` is a block input, bare or as the prover's stdin holds it (a count of buffers, then
-//! each buffer with its length) as the first buffer. `OUT` is the same input with the
-//! hints ([`guest_executor::sender_hints`]) as its second buffer.
+//! each buffer with its length) as the first buffer. `OUT` is the same input after a
+//! seed ([`guest_executor::io::map_seed`]) and before its hints
+//! ([`guest_executor::sender_hints`]).
 
-use guest_executor::{io::EthClientExecutorInput, IntoInput};
+use guest_executor::{
+    io::{map_seed, EthClientExecutorInput},
+    IntoInput,
+};
 use reth_ethereum_primitives::EthPrimitives;
 
 fn main() {
@@ -16,6 +20,6 @@ fn main() {
     };
     let input: EthClientExecutorInput = bincode::deserialize(&block).expect("a block input");
     let hints = EthPrimitives::sender_hints(&input.current_block);
-    let out = vec![block, hints];
+    let out = vec![map_seed(), block, hints];
     std::fs::write(&args[2], bincode::serialize(&out).expect("serialize")).expect("write");
 }

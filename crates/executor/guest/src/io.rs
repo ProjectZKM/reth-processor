@@ -22,6 +22,18 @@ use crate::{
     hashed_keys::{hashed_address, hashed_slot},
 };
 
+/// The first buffer of the guest's input: a new seed for the hasher of its maps.
+///
+/// Whoever builds a block chooses the keys that the guest puts into its maps, and could choose
+/// them to collide if the hash were known. The seed is made for one input, of random bytes:
+/// four values of a hash under a key of the operating system.
+#[cfg(not(target_os = "zkvm"))]
+pub fn map_seed() -> Vec<u8> {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    (0..4u64).flat_map(|i| random.hash_one(i).to_le_bytes()).collect()
+}
+
 pub type EthClientExecutorInput = ClientExecutorInput<EthPrimitives>;
 
 #[cfg(feature = "optimism")]

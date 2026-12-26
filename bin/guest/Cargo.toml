@@ -38,6 +38,7 @@ bincode = "1.3.3"
 
 # workspace
 guest-executor = { path = "../../crates/executor/guest" }
+revm-primitives = { version = "21.0.2", default-features = false }
 
 # Ziren
 zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
