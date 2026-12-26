@@ -77,7 +77,67 @@ pub struct ClientExecutorInput<P: NodePrimitives> {
     pub opcode_tracking: bool,
 }
 
+/// Zeros up to a multiple of four bytes from the start of `out`.
+fn pad(out: &mut Vec<u8>) {
+    out.resize(out.len().next_multiple_of(4), 0);
+}
+
 impl<P: NodePrimitives> ClientExecutorInput<P> {
+    /// The input as the guest reads it: the serialized input without its long byte strings,
+    /// and those strings, the witness streams and the bytecodes, in a buffer of their own
+    /// that [`Self::attach`] puts back.
+    ///
+    /// The strings follow each other as a word that holds the length, the bytes, and zeros up
+    /// to the next word.  The guest reads a buffer to a word-aligned address, so every trie
+    /// node and every bytecode is word-aligned there: the guest hashes all of them, and the
+    /// bytes of an aligned input go to the keccak precompile without a shift.
+    pub fn detach(&self) -> (Vec<u8>, Vec<u8>)
+    where
+        Self: Serialize,
+    {
+        let mut input = self.clone();
+        let mut streams = Vec::new();
+        for bytes in input.streams() {
+            let len = u32::try_from(bytes.len()).expect("a byte string of the input");
+            streams.extend_from_slice(&len.to_le_bytes());
+            streams.extend_from_slice(bytes);
+            pad(&mut streams);
+            *bytes = Bytes::new();
+        }
+        (bincode::serialize(&input).expect("the input serializes"), streams)
+    }
+
+    /// Puts back the byte strings of [`Self::detach`].
+    ///
+    /// Nothing here is trusted: a witness stream is checked against its root node by node and
+    /// a bytecode against its hash, wherever the bytes come from.
+    pub fn attach(&mut self, streams: Bytes) -> Result<(), ClientError> {
+        let invalid = || ClientError::InvalidWitness("the byte strings of the input".into());
+        let mut at = 0;
+        for bytes in self.streams() {
+            let len = streams.get(at..at + 4).ok_or_else(invalid)?;
+            let len = u32::from_le_bytes(len.try_into().expect("4 bytes")) as usize;
+            let start = at + 4;
+            if len > streams.len() - start {
+                return Err(invalid());
+            }
+            *bytes = streams.slice(start..start + len);
+            at = (start + len).next_multiple_of(4);
+        }
+        if at != streams.len() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// The byte strings of the input that have a buffer of their own, in its order.
+    fn streams(&mut self) -> impl Iterator<Item = &mut Bytes> {
+        let state = &mut self.parent_state;
+        once(&mut state.state_nodes)
+            .chain(state.storage.iter_mut().map(|storage| &mut storage.nodes))
+            .chain(self.bytecodes.iter_mut().map(|code| &mut code.0))
+    }
+
     /// Gets the immediate parent block's header.
     #[inline(always)]
     pub fn parent_header(&self) -> &Header {

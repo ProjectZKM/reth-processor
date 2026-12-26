@@ -18,8 +18,8 @@
 //! oracle for this module.
 
 use alloy_primitives::{map::HashMap, Bytes, B256, U256};
-use alloy_rlp::Encodable;
-use core::mem;
+use alloy_rlp::{Encodable, EMPTY_STRING_CODE};
+use core::mem::{self, MaybeUninit};
 use reth_trie::{HashedPostState, HashedStorage, TrieAccount, EMPTY_ROOT_HASH};
 use serde::{Deserialize, Serialize};
 
@@ -28,17 +28,15 @@ use super::mpt::{
     RlpBytes, EMPTY_ROOT,
 };
 
-/// Stream tag: the referenced node is not part of the witness (stays a digest).
 /// The RLP prefix of a 32-byte string: how a trie node references a child
 /// that lives outside it.
-const DIGEST_STRING_CODE: u8 = alloy_rlp::EMPTY_STRING_CODE + 32;
+const DIGEST_STRING_CODE: u8 = EMPTY_STRING_CODE + 32;
 
-const TAG_DIGEST: u8 = 0;
-/// Stream tag: a node follows as `varint(len) || rlp`.
-const TAG_NODE: u8 = 1;
+/// Bytes of the word before each node in a witness stream.
+const ENTRY_HEAD: usize = 4;
 
 /// The state tries in witness form: for the state trie and every storage
-/// trie, the root hash and a preorder stream of raw RLP nodes.
+/// trie, the root hash and a preorder stream of raw RLP nodes ([`witness_stream`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WitnessState {
     pub state_root: B256,
@@ -69,6 +67,9 @@ pub struct StorageWitness {
 /// run and bincode's borrowed slices of it can be kept as they are: the
 /// witness streams are 6-7 MB per reth block, and copying them out of the
 /// input buffer cost ~7 M cycles.  Off the zkVM the bytes are copied.
+///
+/// SAFETY of the lifetime it extends: the guest leaks its input buffer
+/// (bin/guest/src/main.rs), so every slice of it lives as long as the program.
 pub fn input_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bytes, D::Error> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
@@ -81,8 +82,6 @@ pub fn input_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bytes, D::E
         fn visit_borrowed_bytes<E: serde::de::Error>(self, v: &'de [u8]) -> Result<Bytes, E> {
             #[cfg(target_os = "zkvm")]
             {
-                // SAFETY: the guest leaks its input buffer (bin/guest/src/main.rs),
-                // so every slice of it lives as long as the program.
                 let v: &'static [u8] =
                     unsafe { core::mem::transmute::<&'de [u8], &'static [u8]>(v) };
                 Ok(Bytes::from_static(v))
@@ -116,58 +115,46 @@ pub fn input_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bytes, D::E
 // Host side: MptNode -> preorder stream
 // ---------------------------------------------------------------------------
 
-fn put_varint(out: &mut Vec<u8>, mut v: usize) {
-    while v >= 0x80 {
-        out.push((v as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
-
 fn is_hashed(node: &MptNode) -> bool {
     matches!(node.reference(), MptNodeReference::Digest(_))
 }
 
+/// Whether the parent references `node` by a digest that the stream resolves.
+fn is_resolved(node: &MptNode) -> bool {
+    is_hashed(node) && !matches!(node.as_data(), MptNodeData::Digest(_))
+}
+
 /// Emit `node` (which its parent references by digest, or the root) and,
-/// recursively, every digest-referenced descendant, in preorder.  Children
-/// inlined in their parent's RLP need no entry: an inline node cannot carry a
-/// digest child, so its whole subtree is inside the parent's bytes.
+/// recursively, every resolved descendant, in preorder.  Children inlined in
+/// their parent's RLP need no entry: an inline node cannot carry a digest
+/// child, so its whole subtree is inside the parent's bytes.
 fn emit_node(node: &MptNode, out: &mut Vec<u8>) {
-    match node.as_data() {
-        MptNodeData::Digest(_) => out.push(TAG_DIGEST),
-        _ => {
-            let rlp = node.to_rlp();
-            out.push(TAG_NODE);
-            put_varint(out, rlp.len());
-            out.extend_from_slice(&rlp);
-            emit_children(node, out);
-        }
+    let children: Vec<Option<&MptNode>> = match node.as_data() {
+        MptNodeData::Digest(_) => return,
+        MptNodeData::Branch(children) => children.iter().map(|c| c.as_deref()).collect(),
+        MptNodeData::Extension(_, child) => vec![Some(child)],
+        _ => vec![],
+    };
+    let resolved = |child: &Option<&MptNode>| child.is_some_and(is_resolved);
+    let mask = children.iter().enumerate().fold(0, |m, (i, c)| m | (resolved(c) as u32) << i);
+    let rlp = node.to_rlp();
+    let len = u16::try_from(rlp.len()).expect("a trie node is shorter than 64 KiB");
+    out.extend_from_slice(&(len as u32 | mask << 16).to_le_bytes());
+    out.extend_from_slice(&rlp);
+    out.resize(out.len().next_multiple_of(4), 0);
+    for child in children.iter().flatten().filter(|child| is_resolved(child)) {
+        emit_node(child, out);
     }
 }
 
-fn emit_children(node: &MptNode, out: &mut Vec<u8>) {
-    match node.as_data() {
-        MptNodeData::Branch(children) => {
-            for child in children.iter().flatten() {
-                if is_hashed(child) {
-                    emit_node(child, out);
-                } else {
-                    emit_children(child, out);
-                }
-            }
-        }
-        MptNodeData::Extension(_, child) => {
-            if is_hashed(child) {
-                emit_node(child, out);
-            } else {
-                emit_children(child, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The preorder node stream of a trie rooted at `root`.
+/// The preorder node stream of the trie rooted at `root`, empty when the root
+/// is not resolved.
+///
+/// A node is one entry: a word that holds the length of its RLP in the low 16
+/// bits and in the high 16 a mask of the children whose nodes follow (bit `i`
+/// for child `i` of a branch, bit 0 for the child of an extension), then the
+/// RLP, then zeros up to the next word.  Every RLP so starts at a multiple of
+/// four bytes from the start of the stream.
 pub fn witness_stream(root: &MptNode) -> Bytes {
     let mut out = Vec::new();
     emit_node(root, &mut out);
@@ -178,36 +165,87 @@ pub fn witness_stream(root: &MptNode) -> Bytes {
 // Guest side: arena trie
 // ---------------------------------------------------------------------------
 
+/// The index of a node in the arena, or a slot that holds no node: [`NONE`] or
+/// a digest slot.
 type NodeId = u32;
+
+/// An absent child.
 const NONE: NodeId = u32::MAX;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Node {
+/// A child slot whose top bit is set holds no node: the low bits are the
+/// byte offset, in `ArenaTrie::stream`, of the 32-byte digest the parent's
+/// RLP references (a sibling outside the witness).  The witness carries far
+/// more such digests than nodes (a reth block: ~160 K digests against ~20 K
+/// nodes), so they are not nodes of the arena.
+const DIGEST_BIT: NodeId = 1 << 31;
+
+/// An offset with this bit points into `ArenaTrie::heap`, one without it into
+/// `ArenaTrie::stream`.
+const HEAP_BIT: u32 = 1 << 31;
+
+/// `Node::home` of a node that no RLP in the stream references by digest.
+const NO_HOME: u32 = u32::MAX;
+
+/// `Node::rlp` of a node that differs from its RLP in the stream in more than
+/// the digests of its children, or that never had one there.
+const NO_RLP: u32 = u32::MAX;
+
+/// The RLP of the longest branch: a list header of three bytes, sixteen
+/// digests and the empty value.
+const FULL_BRANCH: usize = 532;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum Kind {
     Null,
-    /// Compact-encoded path (as in the RLP) and the value, both slices of
-    /// the witness stream for a node read from it.
-    Leaf(Bytes, Bytes),
-    /// Compact-encoded path and the child.
-    Extension(Bytes, NodeId),
-    Branch([NodeId; 16]),
-    Digest(B256),
+    /// `body`: offset and length of the compact-encoded path (as in the RLP),
+    /// then of the value.
+    Leaf,
+    /// `body`: offset and length of the compact-encoded path, then the child.
+    Extension,
+    /// `body`: the sixteen children.
+    Branch,
+    /// The unresolved root.
+    Digest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Ref {
-    /// Encodings shorter than 32 bytes are inlined by the parent.
-    Bytes(Vec<u8>),
-    Digest(B256),
+/// Where the reference of a node is: its RLP when that is shorter than 32
+/// bytes, else the digest of its RLP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum Reference {
+    /// As in the witness: `rlp..rlp + len` of the stream when `len < 32`, else
+    /// the 32 bytes at `home` (for the root, the root hash).
+    Witness,
+    /// To be computed: the node or one below it was changed.
+    Stale,
+    /// The digest in `computed`.
+    Digest,
+    /// The first `inline` bytes of `computed`.
+    Inline,
 }
 
-impl Ref {
-    fn length(&self) -> usize {
-        match self {
-            Ref::Bytes(b) => b.len(),
-            Ref::Digest(_) => 33,
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+struct Node {
+    kind: Kind,
+    reference: Reference,
+    /// Stream offset of the digest by which the parent's RLP in the stream
+    /// references this node.  A node keeps it for as long as it is the same
+    /// child of the same parent.
+    home: u32,
+    /// Stream offset of the node's RLP.
+    rlp: u32,
+    len: u32,
+    inline: u32,
+    /// Only the words the kind uses are ever written.
+    body: [MaybeUninit<u32>; 16],
+    computed: MaybeUninit<[u8; 32]>,
+    /// Makes the size a power of two: the index of a node then takes a shift, not a product.
+    size: [MaybeUninit<u32>; 2],
 }
+
+const _: () = assert!(mem::size_of::<Node>() == 128);
 
 /// Where the RLP of a node is written: a buffer, or the keccak sponge.
 trait NodeSink {
@@ -256,30 +294,58 @@ fn put_header<S: NodeSink>(short: u8, payload: usize, out: &mut S) {
 /// Writes `bytes` as an RLP string.
 #[inline]
 fn put_string<S: NodeSink>(bytes: &[u8], out: &mut S) {
-    if bytes.len() != 1 || bytes[0] >= alloy_rlp::EMPTY_STRING_CODE {
-        put_header(alloy_rlp::EMPTY_STRING_CODE, bytes.len(), out);
+    if bytes.len() != 1 || bytes[0] >= EMPTY_STRING_CODE {
+        put_header(EMPTY_STRING_CODE, bytes.len(), out);
     }
     out.put(bytes);
 }
 
-/// A child slot whose top bit is set holds no node: the low bits are the
-/// byte offset, in `ArenaTrie::stream`, of the 32-byte digest the parent's
-/// RLP references (a sibling outside the witness).  The witness carries far
-/// more such digests than nodes (a reth block: ~160 K digests against ~20 K
-/// nodes), and materialising each as a node cost two arena pushes and a
-/// reallocation or two per trie.
-const DIGEST_BIT: NodeId = 1 << 31;
+/// One RLP item inside a node: whether it is a list, where its payload is and
+/// where the next item starts.
+struct Item {
+    list: bool,
+    start: usize,
+    end: usize,
+}
+
+/// The item at `at` of a node that ends at `end`, with the checks of
+/// `alloy_rlp` (canonical headers, a payload inside the node).
+fn item(stream: &[u8], at: usize, end: usize) -> Result<Item, Error> {
+    let node = stream.get(at..end).ok_or(alloy_rlp::Error::InputTooShort)?;
+    let mut rest = node;
+    let header = alloy_rlp::Header::decode(&mut rest)?;
+    if rest.len() < header.payload_length {
+        return Err(alloy_rlp::Error::InputTooShort.into());
+    }
+    let start = end - rest.len();
+    Ok(Item { list: header.list, start, end: start + header.payload_length })
+}
+
+/// Where the item after the one at `at` starts.  Nearly every item of a branch
+/// is an absent child (`0x80`) or a digest (`0xa0 ..`).
+#[inline]
+fn next_item(stream: &[u8], at: usize, end: usize) -> Result<usize, Error> {
+    match stream.get(at) {
+        Some(&EMPTY_STRING_CODE) if at < end => Ok(at + 1),
+        Some(&DIGEST_STRING_CODE) if at + 33 <= end => Ok(at + 33),
+        _ => Ok(item(stream, at, end)?.end),
+    }
+}
 
 /// A Merkle Patricia trie whose nodes live in one arena.
 #[derive(Debug, Clone)]
 pub struct ArenaTrie {
     nodes: Vec<Node>,
-    /// Cached reference of each node; `None` after a mutation on its path.
-    refs: Vec<Option<Ref>>,
     root: NodeId,
-    /// The witness stream the digest slots point into (empty for a trie
-    /// built by insertion).
+    /// The hash of the root in the witness.
+    root_hash: B256,
+    /// The witness stream, which the nodes read from it point into (empty for
+    /// a trie built by insertion).
     stream: Bytes,
+    /// The paths and values that are not in the stream.
+    heap: Vec<u8>,
+    /// The nodes from the root to the one an insertion changes.
+    path: Vec<NodeId>,
     /// Branches that a deletion left with a single child the witness does
     /// not resolve.  Whether such a branch becomes an extension to the child
     /// or merges into it depends on the child's kind, which a digest does
@@ -290,105 +356,47 @@ pub struct ArenaTrie {
 
 impl Default for ArenaTrie {
     fn default() -> Self {
-        Self {
-            nodes: vec![Node::Null],
-            refs: vec![None],
-            root: 0,
-            stream: Bytes::new(),
-            unsettled: Vec::new(),
-        }
+        let mut trie = Self::empty(EMPTY_ROOT, Bytes::new(), 0);
+        trie.push(Kind::Null, Reference::Stale, NO_HOME, NO_RLP, 0);
+        trie
     }
-}
-
-struct Stream<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Stream<'a> {
-    #[inline]
-    fn peek(&self) -> Option<u8> {
-        self.buf.get(self.pos).copied()
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        let b = *self.buf.get(self.pos).ok_or(Error::WitnessFormat("truncated stream"))?;
-        self.pos += 1;
-        Ok(b)
-    }
-    fn varint(&mut self) -> Result<usize, Error> {
-        let mut v = 0usize;
-        let mut shift = 0;
-        loop {
-            let b = self.byte()?;
-            v |= ((b & 0x7f) as usize) << shift;
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
-            shift += 7;
-            if shift > 28 {
-                return Err(Error::WitnessFormat("varint too long"));
-            }
-        }
-    }
-    fn node(&mut self) -> Result<&'a [u8], Error> {
-        let len = self.varint()?;
-        let bytes =
-            self.buf.get(self.pos..self.pos + len).ok_or(Error::WitnessFormat("truncated node"))?;
-        self.pos += len;
-        Ok(bytes)
-    }
-}
-
-/// Split one RLP item off the front of `buf`: (header, payload, whole item).
-#[inline]
-fn take_item<'a>(
-    buf: &mut &'a [u8],
-) -> Result<(alloy_rlp::Header, &'a [u8], &'a [u8]), alloy_rlp::Error> {
-    // Fast paths.  Nearly every item inside a witness trie node is either an
-    // absent child (`0x80`) or a 32-byte digest (`0xa0 ..`), and there are
-    // ~200 K of them per reth block: the generic header decoder's bounds
-    // checks and length arithmetic are most of what the witness load spends.
-    match buf.first() {
-        Some(&alloy_rlp::EMPTY_STRING_CODE) => {
-            let (whole, rest) = buf.split_at(1);
-            *buf = rest;
-            return Ok((alloy_rlp::Header { list: false, payload_length: 0 }, &whole[1..], whole));
-        }
-        Some(&DIGEST_STRING_CODE) if buf.len() >= 33 => {
-            let (whole, rest) = buf.split_at(33);
-            *buf = rest;
-            return Ok((alloy_rlp::Header { list: false, payload_length: 32 }, &whole[1..], whole));
-        }
-        _ => {}
-    }
-    let start = *buf;
-    let header = alloy_rlp::Header::decode(buf)?;
-    let payload = buf.get(..header.payload_length).ok_or(alloy_rlp::Error::InputTooShort)?;
-    *buf = &buf[header.payload_length..];
-    let whole = &start[..start.len() - buf.len()];
-    Ok((header, payload, whole))
 }
 
 impl ArenaTrie {
-    /// Build the trie from its root hash and preorder node stream, checking
-    /// every node's keccak against the digest that references it.
-    pub fn from_stream(root: B256, stream: Bytes) -> Result<Self, Error> {
-        // Real nodes only: a witnessed node is a few hundred bytes on average
-        // (branches dominate), so this never reallocates.
-        let cap = stream.len() / 96 + 8;
-        let mut trie = ArenaTrie {
-            nodes: Vec::with_capacity(cap),
-            refs: Vec::with_capacity(cap),
-            root: NONE,
-            stream: stream.clone(),
+    fn empty(root_hash: B256, stream: Bytes, nodes: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(nodes),
+            root: 0,
+            root_hash,
+            stream,
+            heap: Vec::new(),
+            path: Vec::new(),
             unsettled: Vec::new(),
-        };
-        let mut s = Stream { buf: &stream, pos: 0 };
-        let id = trie.build(&mut s, root, None)?;
-        if s.pos != stream.len() {
+        }
+    }
+
+    /// Build the trie from its root hash and preorder node stream
+    /// ([`witness_stream`]), checking every node's keccak against the digest
+    /// that references it.
+    ///
+    /// The arena has room for a node per 64 bytes from the start: a witnessed
+    /// node is a few hundred bytes on average (branches dominate), so it
+    /// rarely reallocates.
+    pub fn from_stream(root: B256, stream: Bytes) -> Result<Self, Error> {
+        if stream.len() >= DIGEST_BIT as usize {
+            return Err(Error::WitnessFormat("stream too long"));
+        }
+        let mut trie = Self::empty(root, stream, 0);
+        trie.nodes.reserve(trie.stream.len() / 64 + 8);
+        if trie.stream.is_empty() {
+            trie.push(Kind::Digest, Reference::Witness, NO_HOME, NO_RLP, u32::MAX);
+            return Ok(trie);
+        }
+        let mut pos = 0;
+        trie.root = trie.read_node(&mut pos, NO_HOME)?;
+        if pos != trie.stream.len() {
             return Err(Error::WitnessFormat("trailing bytes"));
         }
-        trie.root = id;
         Ok(trie)
     }
 
@@ -398,206 +406,316 @@ impl ArenaTrie {
     }
 
     /// The digest a digest slot references.
-    #[inline]
     fn digest_at(&self, id: NodeId) -> B256 {
         let off = (id & !DIGEST_BIT) as usize;
         B256::from_slice(&self.stream[off..off + 32])
     }
 
+    /// Adds a node, its body to be written by the caller.
     #[inline]
-    fn push(&mut self, node: Node, r: Option<Ref>) -> NodeId {
-        let id = self.nodes.len() as NodeId;
-        self.nodes.push(node);
-        self.refs.push(r);
-        id
+    fn push(&mut self, kind: Kind, reference: Reference, home: u32, rlp: u32, len: u32) -> NodeId {
+        let id = self.nodes.len();
+        if id == self.nodes.capacity() {
+            self.nodes.reserve(1);
+        }
+        unsafe {
+            let node = self.nodes.as_mut_ptr().add(id);
+            (&raw mut (*node).kind).write(kind);
+            (&raw mut (*node).reference).write(reference);
+            (&raw mut (*node).home).write(home);
+            (&raw mut (*node).rlp).write(rlp);
+            (&raw mut (*node).len).write(len);
+            (&raw mut (*node).inline).write(0);
+            self.nodes.set_len(id + 1);
+        }
+        id as NodeId
     }
 
-    /// Next stream entry, which the parent references by `expected`.  A
-    /// digest entry becomes `slot` when the parent offers one (the offset of
-    /// the digest in its own RLP), else a `Node::Digest` (the root).
-    fn build(
-        &mut self,
-        s: &mut Stream<'_>,
-        expected: B256,
-        slot: Option<NodeId>,
-    ) -> Result<NodeId, Error> {
-        match s.byte()? {
-            TAG_DIGEST => Ok(match slot {
-                Some(id) => id,
-                None => self.push(Node::Digest(expected), Some(Ref::Digest(expected))),
-            }),
-            TAG_NODE => {
-                let bytes = s.node()?;
-                if !eq32(&keccak(bytes), &expected.0) {
-                    return Err(Error::WitnessNodeMismatch(expected));
-                }
-                let r = if bytes.len() < 32 {
-                    Ref::Bytes(bytes.to_vec())
-                } else {
-                    Ref::Digest(expected)
-                };
-                let mut buf = bytes;
-                let (header, payload, _) = take_item(&mut buf)?;
-                if !buf.is_empty() {
-                    return Err(Error::WitnessFormat("node has trailing bytes"));
-                }
-                self.decode_item(header, payload, r, s)
-            }
-            _ => Err(Error::WitnessFormat("bad tag")),
-        }
-    }
-
-    /// A child item inside a node's RLP: absent, a digest (whose node is the
-    /// next stream entry), or an inline node.
-    fn child(
-        &mut self,
-        header: alloy_rlp::Header,
-        payload: &[u8],
-        whole: &[u8],
-        s: &mut Stream<'_>,
-    ) -> Result<NodeId, Error> {
-        if header.list {
-            return self.decode_item(header, payload, Ref::Bytes(whole.to_vec()), s);
-        }
-        match payload.len() {
-            0 => Ok(NONE),
-            32 => {
-                // Where this digest sits in the stream, for a digest slot.
-                let off = payload.as_ptr() as usize - self.stream.as_ptr() as usize;
-                self.build(s, B256::from_slice(payload), Some(DIGEST_BIT | off as NodeId))
-            }
-            _ => Err(alloy_rlp::Error::UnexpectedLength.into()),
-        }
-    }
-
-    /// A child item already split off its node: absent and digest-of-digest
-    /// children are resolved without a call, the rest through `child`.
+    /// The word `i` of the body of the node `id`, which its kind has written.
     #[inline]
-    fn common_child(
-        &mut self,
-        header: alloy_rlp::Header,
-        payload: &[u8],
-        whole: &[u8],
-        s: &mut Stream<'_>,
-    ) -> Result<NodeId, Error> {
-        if !header.list {
-            if payload.is_empty() {
-                return Ok(NONE);
-            }
-            if payload.len() == 32 && s.peek() == Some(TAG_DIGEST) {
-                s.pos += 1;
-                let off = payload.as_ptr() as usize - self.stream.as_ptr() as usize;
-                return Ok(DIGEST_BIT | off as NodeId);
-            }
-        }
-        self.child(header, payload, whole, s)
+    fn word(&self, id: NodeId, i: usize) -> u32 {
+        let node = &self.nodes[id as usize];
+        debug_assert!(match node.kind {
+            Kind::Leaf => i < 4,
+            Kind::Extension => i < 3,
+            Kind::Branch => i < 16,
+            Kind::Null | Kind::Digest => false,
+        });
+        unsafe { node.body[i].assume_init() }
     }
 
-    /// Decode one node item into the arena.
-    ///
-    /// In the loop over the children of a branch the cursors of the node and of
-    /// the stream are locals; they go back to `rest` and `s` only around the call
-    /// for a child of another shape than absent or digest.
-    ///
-    /// The 16 child slots of a branch start uninitialized: the first two are
-    /// written before the loop and every pass of the loop writes its slot or
-    /// returns the error, so all 16 are written where they are read.  Filling
-    /// them with `NONE` first was a `memset` call per branch.
-    fn decode_item(
-        &mut self,
-        header: alloy_rlp::Header,
-        payload: &[u8],
-        r: Ref,
-        s: &mut Stream<'_>,
-    ) -> Result<NodeId, Error> {
-        if !header.list {
-            return match payload.len() {
-                0 => Ok(self.push(Node::Null, Some(r))),
-                _ => Err(alloy_rlp::Error::UnexpectedString.into()),
-            };
+    #[inline]
+    fn children(&self, id: NodeId) -> &[NodeId; 16] {
+        let node = &self.nodes[id as usize];
+        debug_assert!(node.kind == Kind::Branch);
+        unsafe { &*node.body.as_ptr().cast() }
+    }
+
+    #[inline]
+    fn set_body<const N: usize>(&mut self, id: NodeId, kind: Kind, body: [u32; N]) {
+        let node = &mut self.nodes[id as usize];
+        node.kind = kind;
+        for (slot, word) in node.body.iter_mut().zip(body) {
+            slot.write(word);
         }
-        // ONE pass.  A node is either 2 items (leaf or extension) or 17 (a
-        // branch), and the first two tell them apart: a second item that does
-        // not end the payload means a branch.  Counting the items first, as
-        // this did, parsed every node twice.
-        let mut rest = payload;
-        let (h0, p0, w0) = take_item(&mut rest)?;
-        let (h1, p1, w1) = take_item(&mut rest)?;
-        if rest.is_empty() {
-            // Item 0 is the compact-encoded path; its high nibble says whether
-            // item 1 is a value (leaf) or a child (extension).
-            if h0.list || p0.is_empty() {
+    }
+
+    #[inline]
+    fn set_child(&mut self, id: NodeId, i: usize, child: NodeId) {
+        self.nodes[id as usize].body[i].write(child);
+    }
+
+    /// The bytes at an offset of the stream or of the heap.
+    #[inline]
+    fn bytes(&self, off: u32, len: u32) -> &[u8] {
+        if off & HEAP_BIT == 0 {
+            &self.stream[off as usize..][..len as usize]
+        } else {
+            &self.heap[(off & !HEAP_BIT) as usize..][..len as usize]
+        }
+    }
+
+    /// The compact-encoded path of the leaf or extension `id`.
+    #[inline]
+    fn prefix(&self, id: NodeId) -> &[u8] {
+        self.bytes(self.word(id, 0), self.word(id, 1))
+    }
+
+    /// The value of the leaf `id`.
+    #[inline]
+    fn value(&self, id: NodeId) -> &[u8] {
+        self.bytes(self.word(id, 2), self.word(id, 3))
+    }
+
+    // -- the witness stream --------------------------------------------------
+
+    /// Reads the entry at `pos` of the stream, the node that the RLP of its
+    /// parent references by the digest at `home`, and the entries of its
+    /// descendants.
+    fn read_node(&mut self, pos: &mut usize, home: u32) -> Result<NodeId, Error> {
+        let stream = &self.stream[..];
+        let head = stream.get(*pos..*pos + ENTRY_HEAD);
+        let head = head.ok_or(Error::WitnessFormat("truncated stream"))?;
+        let head = u32::from_le_bytes(head.try_into().expect("4 bytes"));
+        let (start, len) = (*pos + ENTRY_HEAD, (head & 0xffff) as usize);
+        let node = stream.get(start..start + len).ok_or(Error::WitnessFormat("truncated node"))?;
+        *pos = (start + len).next_multiple_of(4);
+
+        let expected: &[u8; 32] = if home == NO_HOME {
+            &self.root_hash.0
+        } else {
+            stream[home as usize..][..32].try_into().expect("32 bytes")
+        };
+        if !eq32(&keccak(node), expected) {
+            return Err(Error::WitnessNodeMismatch(B256::from(*expected)));
+        }
+        if len < 32 && home != NO_HOME {
+            return Err(Error::WitnessFormat("a digest references a node shorter than one"));
+        }
+        self.decode(start, len, home, head >> 16, pos)
+    }
+
+    /// Decodes the node whose RLP is the `len` bytes at `start` of the stream.
+    /// `resolved` is the mask of the children whose entries follow at `pos`.
+    ///
+    /// A node is either 2 items (leaf or extension) or 17 (a branch), and the
+    /// first two tell them apart: a second item that does not end the payload
+    /// means a branch.
+    fn decode(
+        &mut self,
+        start: usize,
+        len: usize,
+        home: u32,
+        resolved: u32,
+        pos: &mut usize,
+    ) -> Result<NodeId, Error> {
+        let end = start + len;
+        let node = &self.stream[start..end];
+        let first = match *node {
+            [0xf9, high, low, ..]
+                if high != 0 && ((high as usize) << 8 | low as usize) + 3 == len =>
+            {
+                start + 3
+            }
+            [0xf8, payload, ..] if payload >= 56 && payload as usize + 2 == len => start + 2,
+            [short @ 0xc0..=0xf7, ..] if (short - 0xc0) as usize + 1 == len => start + 1,
+            [EMPTY_STRING_CODE] => {
+                let id = self.push(Kind::Null, Reference::Witness, home, NO_RLP, len as u32);
+                self.nodes[id as usize].rlp = start as u32;
+                return Ok(id);
+            }
+            _ => return Err(Error::WitnessFormat("a node is one list and nothing after it")),
+        };
+
+        let second = next_item(&self.stream, first, end)?;
+        if next_item(&self.stream, second, end)? != end {
+            let id = self.push(Kind::Branch, Reference::Witness, home, start as u32, len as u32);
+            self.decode_branch(id, first, end, resolved, pos)?;
+            return Ok(id);
+        }
+
+        let path = item(&self.stream, first, end)?;
+        let target = item(&self.stream, second, end)?;
+        if path.list || path.start == path.end {
+            return Err(alloy_rlp::Error::UnexpectedList.into());
+        }
+        let prefix = [path.start as u32, (path.end - path.start) as u32];
+        if self.stream[path.start] & 0x20 != 0 {
+            if target.list {
                 return Err(alloy_rlp::Error::UnexpectedList.into());
             }
-            return if p0[0] & 0x20 == 0 {
-                let child = self.child(h1, p1, w1, s)?;
-                if child == NONE {
-                    return Err(Error::WitnessFormat("extension without child"));
-                }
-                let prefix = self.stream.slice_ref(p0);
-                Ok(self.push(Node::Extension(prefix, child), Some(r)))
-            } else {
-                if h1.list {
-                    return Err(alloy_rlp::Error::UnexpectedList.into());
-                }
-                let (prefix, value) = (self.stream.slice_ref(p0), self.stream.slice_ref(p1));
-                Ok(self.push(Node::Leaf(prefix, value), Some(r)))
-            };
+            let id = self.push(Kind::Leaf, Reference::Witness, home, start as u32, len as u32);
+            let value = [target.start as u32, (target.end - target.start) as u32];
+            self.set_body(id, Kind::Leaf, [prefix[0], prefix[1], value[0], value[1]]);
+            return Ok(id);
         }
-        // A branch: 16 children then an empty value.  The children are walked
-        // in order because `child` may consume the next stream entry.  The
-        // two common children, absent (`0x80`) and a digest (`0xa0 ..`) whose
-        // stream entry is itself a digest, are handled here without the
-        // generic item split and the two calls behind it: they are ~95% of
-        // the ~160 K branch children of a reth block.
-        let mut children = [const { mem::MaybeUninit::<NodeId>::uninit() }; 16];
-        children[0].write(self.common_child(h0, p0, w0, s)?);
-        children[1].write(self.common_child(h1, p1, w1, s)?);
-        let base = self.stream.as_ptr() as usize;
-        let tags = s.buf;
-        let mut pos = s.pos;
-        let mut items = rest;
-        for slot in children[2..].iter_mut() {
-            match items.first() {
-                Some(&alloy_rlp::EMPTY_STRING_CODE) => {
-                    slot.write(NONE);
-                    items = &items[1..];
+        let id = self.push(Kind::Extension, Reference::Witness, home, start as u32, len as u32);
+        self.set_body(id, Kind::Extension, [prefix[0], prefix[1], NONE]);
+        let child = if target.list {
+            self.decode_inline(second, target.end, pos)?
+        } else if target.end - target.start != 32 {
+            return Err(Error::WitnessFormat("extension without child"));
+        } else if resolved & 1 != 0 {
+            self.read_node(pos, target.start as u32)?
+        } else {
+            DIGEST_BIT | target.start as NodeId
+        };
+        self.set_child(id, 2, child);
+        Ok(id)
+    }
+
+    /// Decodes a child that is in line in the RLP of its parent.
+    fn decode_inline(
+        &mut self,
+        start: usize,
+        end: usize,
+        pos: &mut usize,
+    ) -> Result<NodeId, Error> {
+        if end - start >= 32 {
+            return Err(Error::WitnessFormat("an inline node of a digest's length or more"));
+        }
+        self.decode(start, end - start, NO_HOME, 0, pos)
+    }
+
+    /// Reads the children of the branch `id`, whose items start at `first`, and
+    /// checks that they are sixteen and that an empty value ends the node.
+    ///
+    /// An item takes at most 33 bytes, so in a stream that holds
+    /// [`FULL_BRANCH`] bytes from the start of the node no read of the loop
+    /// leaves the stream, and the loop tests no bound: an item that starts at
+    /// or past `end` leaves the walk past the one place that the last test
+    /// takes.  A node nearer to the end of the stream is read from a copy with
+    /// zeros after it, whose digests are then found in the stream.
+    fn decode_branch(
+        &mut self,
+        id: NodeId,
+        first: usize,
+        end: usize,
+        resolved: u32,
+        pos: &mut usize,
+    ) -> Result<(), Error> {
+        let mut copy = MaybeUninit::<[u8; 2 * FULL_BRANCH]>::uninit();
+        let items: *const u8 = if first + FULL_BRANCH <= self.stream.len() {
+            self.stream[first..].as_ptr()
+        } else {
+            let copy = copy.write([0; 2 * FULL_BRANCH]);
+            copy[..end - first].copy_from_slice(&self.stream[first..end]);
+            copy.as_ptr()
+        };
+        let to_slot = (first + 1).wrapping_sub(items as usize);
+        let mut item_at = items;
+        let mut i = 0;
+        while i < 16 {
+            let mut slot = unsafe { self.nodes.as_mut_ptr().add(id as usize) }
+                .cast::<u8>()
+                .wrapping_add(mem::offset_of!(Node, body) + 4 * i)
+                .cast::<u32>();
+            let slots_end = slot.wrapping_add(16 - i);
+            while slot < slots_end {
+                unsafe {
+                    match *item_at {
+                        DIGEST_STRING_CODE => {
+                            let digest = (item_at as usize).wrapping_add(to_slot);
+                            slot.write(DIGEST_BIT | digest as NodeId);
+                            item_at = item_at.add(33);
+                        }
+                        EMPTY_STRING_CODE => {
+                            slot.write(NONE);
+                            item_at = item_at.add(1);
+                        }
+                        _ => break,
+                    }
                 }
-                Some(&DIGEST_STRING_CODE)
-                    if items.len() >= 33 && tags.get(pos) == Some(&TAG_DIGEST) =>
-                {
-                    pos += 1;
-                    let off = items.as_ptr() as usize + 1 - base;
-                    slot.write(DIGEST_BIT | off as NodeId);
-                    items = &items[33..];
+                slot = slot.wrapping_add(1);
+            }
+            i = 16 - unsafe { slots_end.offset_from(slot) } as usize;
+            if i < 16 {
+                let at = first + (item_at as usize - items as usize);
+                let child = item(&self.stream, at, end)?;
+                if !child.list {
+                    return Err(alloy_rlp::Error::UnexpectedLength.into());
                 }
-                _ => {
-                    s.pos = pos;
-                    let (h, item, whole) = take_item(&mut items)?;
-                    slot.write(self.child(h, item, whole, s)?);
-                    pos = s.pos;
-                }
+                let node = self.decode_inline(at, child.end, pos)?;
+                self.set_child(id, i, node);
+                item_at = item_at.wrapping_add(child.end - at);
+                i += 1;
             }
         }
-        s.pos = pos;
-        rest = items;
-        let (h, value, _) = take_item(&mut rest)?;
-        if h.list || !value.is_empty() {
-            return Err(Error::WitnessFormat("branch node with value"));
+        let at = first + (item_at as usize - items as usize);
+        if at + 1 != end || self.stream[at] != EMPTY_STRING_CODE {
+            return Err(Error::WitnessFormat("a branch is sixteen children and an empty value"));
         }
-        if !rest.is_empty() {
-            return Err(alloy_rlp::Error::UnexpectedLength.into());
+
+        let mut resolved = resolved;
+        while resolved != 0 {
+            let i = resolved.trailing_zeros() as usize;
+            resolved &= resolved - 1;
+            let slot = self.word(id, i);
+            if !Self::is_digest(slot) {
+                return Err(Error::WitnessFormat("an entry for a child without a digest"));
+            }
+            let child = self.read_node(pos, slot & !DIGEST_BIT)?;
+            self.set_child(id, i, child);
         }
-        let children = unsafe { children.map(|child| child.assume_init()) };
-        Ok(self.push(Node::Branch(children), Some(r)))
+        Ok(())
     }
 
     // -- reads ---------------------------------------------------------------
 
     /// The value stored under `key`, if any.
     pub fn get(&self, key: &[u8]) -> Result<Option<&[u8]>, Error> {
-        let (nibs, n) = nibbles(key);
-        self.get_internal(self.root, &nibs[..n])
+        let nibbles = 2 * key.len();
+        let (mut id, mut depth) = (self.root, 0);
+        loop {
+            if Self::is_digest(id) {
+                return Err(Error::NodeNotResolved(self.digest_at(id)));
+            }
+            match self.nodes[id as usize].kind {
+                Kind::Null => return Ok(None),
+                Kind::Branch => {
+                    if depth == nibbles {
+                        return Ok(None);
+                    }
+                    id = self.children(id)[nibble(key, depth)];
+                    depth += 1;
+                    if id == NONE {
+                        return Ok(None);
+                    }
+                }
+                Kind::Leaf => {
+                    let found = match_prefix(self.prefix(id), key, depth) == Some(nibbles);
+                    return Ok(found.then(|| self.value(id)));
+                }
+                Kind::Extension => match match_prefix(self.prefix(id), key, depth) {
+                    Some(next) => {
+                        depth = next;
+                        id = self.word(id, 2);
+                    }
+                    None => return Ok(None),
+                },
+                Kind::Digest => return Err(Error::NodeNotResolved(self.root_hash)),
+            }
+        }
     }
 
     /// The RLP-decoded value stored under `key`, if any.
@@ -608,43 +726,14 @@ impl ArenaTrie {
         }
     }
 
-    fn get_internal(&self, id: NodeId, key_nibs: &[u8]) -> Result<Option<&[u8]>, Error> {
-        if Self::is_digest(id) {
-            return Err(Error::NodeNotResolved(self.digest_at(id)));
-        }
-        match &self.nodes[id as usize] {
-            Node::Null => Ok(None),
-            Node::Branch(children) => match key_nibs.split_first() {
-                Some((i, tail)) => match children[*i as usize] {
-                    NONE => Ok(None),
-                    child => self.get_internal(child, tail),
-                },
-                None => Ok(None),
-            },
-            Node::Leaf(prefix, value) => {
-                if strip_prefix_nibs(key_nibs, prefix) == Some(&[][..]) {
-                    Ok(Some(&value[..]))
-                } else {
-                    Ok(None)
-                }
-            }
-            Node::Extension(prefix, child) => match strip_prefix_nibs(key_nibs, prefix) {
-                Some(tail) => self.get_internal(*child, tail),
-                None => Ok(None),
-            },
-            Node::Digest(digest) => Err(Error::NodeNotResolved(*digest)),
-        }
-    }
-
     /// Whether the trie holds no key.
     pub fn is_empty(&self) -> bool {
-        matches!(self.nodes[self.root as usize], Node::Null)
+        self.nodes[self.root as usize].kind == Kind::Null
     }
 
     /// Remove every key.
     pub fn clear(&mut self) {
-        self.nodes[self.root as usize] = Node::Null;
-        self.refs[self.root as usize] = None;
+        self.set_null(self.root);
         self.unsettled.clear();
     }
 
@@ -663,8 +752,8 @@ impl ArenaTrie {
     /// root then depends on the kind of that child.
     pub fn try_hash(&mut self) -> Result<B256, Error> {
         for id in &self.unsettled {
-            if let Node::Branch(children) = &self.nodes[*id as usize] {
-                let mut present = children.iter().filter(|child| **child != NONE);
+            if self.nodes[*id as usize].kind == Kind::Branch {
+                let mut present = self.children(*id).iter().filter(|child| **child != NONE);
                 if let (Some(child), None) = (present.next(), present.next()) {
                     let digest =
                         if Self::is_digest(*child) { self.digest_at(*child) } else { B256::ZERO };
@@ -673,74 +762,122 @@ impl ArenaTrie {
             }
         }
         self.unsettled.clear();
-        Ok(match self.nodes[self.root as usize] {
-            Node::Null => EMPTY_ROOT,
-            _ => match self.reference(self.root) {
-                Ref::Digest(d) => d,
-                Ref::Bytes(b) => keccak(b).into(),
-            },
+        if self.is_empty() {
+            return Ok(EMPTY_ROOT);
+        }
+        self.settle(self.root);
+        let root = &self.nodes[self.root as usize];
+        Ok(match root.reference {
+            Reference::Witness => self.root_hash,
+            Reference::Digest => B256::from(*computed(root)),
+            Reference::Inline => keccak(&computed(root)[..root.inline as usize]).into(),
+            Reference::Stale => unreachable!("the root is settled"),
         })
     }
 
-    fn reference(&mut self, id: NodeId) -> Ref {
-        if Self::is_digest(id) {
-            return Ref::Digest(self.digest_at(id));
-        }
-        self.ensure_reference(id);
-        self.refs[id as usize].clone().expect("the reference is cached")
-    }
-
-    /// Caches the reference of the node `id` (not a digest slot).
-    fn ensure_reference(&mut self, id: NodeId) {
-        if self.refs[id as usize].is_some() {
+    /// Computes the reference of the node `id` if it is stale.
+    fn settle(&mut self, id: NodeId) {
+        let node = &self.nodes[id as usize];
+        if node.reference != Reference::Stale {
             return;
         }
-        let r = match &self.nodes[id as usize] {
-            Node::Null => Ref::Bytes(vec![alloy_rlp::EMPTY_STRING_CODE]),
-            Node::Digest(d) => Ref::Digest(*d),
-            _ => self.node_reference(id),
-        };
-        self.refs[id as usize] = Some(r);
+        if node.kind == Kind::Branch && node.rlp != NO_RLP && self.settle_patched(id) {
+            return;
+        }
+
+        let payload = self.payload_length(id);
+        let total = header_length(payload) + payload;
+        if total >= 32 {
+            let digest = self.hash_node(id, payload, total);
+            self.set_digest(id, digest);
+            return;
+        }
+        let mut out = Vec::with_capacity(total);
+        self.write_node(id, payload, &mut out);
+        let mut bytes = [0; 32];
+        bytes[..total].copy_from_slice(&out);
+        let node = &mut self.nodes[id as usize];
+        node.computed.write(bytes);
+        node.inline = total as u32;
+        node.reference = Reference::Inline;
     }
 
+    #[inline]
+    fn set_digest(&mut self, id: NodeId, digest: [u8; 32]) {
+        let node = &mut self.nodes[id as usize];
+        node.computed.write(digest);
+        node.reference = Reference::Digest;
+    }
+
+    /// Hashes the branch `id` as its RLP in the stream with the digests of the
+    /// changed children in place, if it differs from that in nothing else.
+    ///
+    /// A branch keeps `rlp` for as long as its slots are the ones it was read
+    /// with, so the sixteen items have the lengths they have there.  A changed
+    /// child is a node with a `home`, the offset of its old digest in this
+    /// RLP, whose new reference is a digest too: every other byte is the
+    /// same.  A child in line, before or after, makes the function give up.
+    fn settle_patched(&mut self, id: NodeId) -> bool {
+        let (rlp, len) = {
+            let node = &self.nodes[id as usize];
+            (node.rlp as usize, node.len as usize)
+        };
+        if !(32..=FULL_BRANCH).contains(&len) {
+            return false;
+        }
+        let mut changed = [0; 16];
+        let mut n = 0;
+        for i in 0..16 {
+            let child = self.word(id, i);
+            if child & DIGEST_BIT != 0 || self.nodes[child as usize].reference == Reference::Witness
+            {
+                continue;
+            }
+            self.settle(child);
+            let node = &self.nodes[child as usize];
+            if node.reference != Reference::Digest || node.home == NO_HOME {
+                return false;
+            }
+            changed[n] = child;
+            n += 1;
+        }
+
+        let node = &self.stream[rlp..rlp + len];
+        let changes = changed[..n].iter().map(|child| {
+            let child = &self.nodes[*child as usize];
+            (child.home as usize - rlp, computed(child))
+        });
+        let digest = keccak_patched(node, changes);
+        self.set_digest(id, digest);
+        true
+    }
+
+    /// Length of the reference of a child, which is settled first.
     fn reference_length(&mut self, id: NodeId) -> usize {
         if Self::is_digest(id) {
             return 33;
         }
-        self.ensure_reference(id);
-        self.refs[id as usize].as_ref().expect("the reference is cached").length()
-    }
-
-    /// The reference of the leaf, extension or branch `id`: its RLP when that
-    /// is shorter than 32 bytes, else the digest of its RLP.
-    fn node_reference(&mut self, id: NodeId) -> Ref {
-        let payload = self.payload_length(id);
-        let total = header_length(payload) + payload;
-        if total >= 32 && total <= DIRECT_HASH_LEN {
-            return Ref::Digest(self.hash_node(id, payload, total).into());
-        }
-        let mut out = Vec::with_capacity(total);
-        self.write_node(id, payload, &mut out);
-        if total < 32 {
-            Ref::Bytes(out)
-        } else {
-            Ref::Digest(keccak(&out).into())
+        self.settle(id);
+        let node = &self.nodes[id as usize];
+        match node.reference {
+            Reference::Witness if node.len < 32 => node.len as usize,
+            Reference::Inline => node.inline as usize,
+            _ => 33,
         }
     }
 
-    /// Keccak-256 of the RLP of the node `id`, of `total <= DIRECT_HASH_LEN`
-    /// bytes, written straight into the sponge words of the keccak
-    /// precompile.
-    ///
-    /// The state-root pass re-hashes ~6 K branches per reth block, and most
-    /// of their bytes are the digests of unchanged children: they were
-    /// written to a buffer eight unaligned words at a time, and the buffer
-    /// was then copied into the sponge layout.
+    /// Keccak-256 of the RLP of the node `id`, of `total` bytes; up to
+    /// `DIRECT_HASH_LEN` bytes it is written straight into the sponge words of
+    /// the keccak precompile.
     #[cfg(target_os = "zkvm")]
-    fn hash_node(&self, id: NodeId, payload: usize, _total: usize) -> [u8; 32] {
+    fn hash_node(&self, id: NodeId, payload: usize, total: usize) -> [u8; 32] {
         use zkm_lib::keccak256::Keccak256Writer;
-        let mut words =
-            [mem::MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(DIRECT_HASH_LEN)];
+        if total > DIRECT_HASH_LEN {
+            let mut out = Vec::with_capacity(total);
+            self.write_node(id, payload, &mut out);
+            return keccak(&out);
+        }
+        let mut words = [MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(DIRECT_HASH_LEN)];
         let mut writer = Keccak256Writer::new(&mut words);
         self.write_node(id, payload, &mut writer);
         writer.finalize()
@@ -751,60 +888,67 @@ impl ArenaTrie {
     fn hash_node(&self, id: NodeId, payload: usize, total: usize) -> [u8; 32] {
         let mut out = Vec::with_capacity(total);
         self.write_node(id, payload, &mut out);
+        assert_eq!(out.len(), total);
         keccak(&out)
     }
 
     /// Length of the RLP payload of the leaf, extension or branch `id`.  The
-    /// references of its children are cached on return.
+    /// references of its children are settled on return.
     fn payload_length(&mut self, id: NodeId) -> usize {
-        match &self.nodes[id as usize] {
-            Node::Leaf(prefix, value) => prefix[..].length() + value[..].length(),
-            Node::Extension(prefix, child) => {
-                let (prefix_len, child) = (prefix[..].length(), *child);
-                prefix_len + self.reference_length(child)
+        match self.nodes[id as usize].kind {
+            Kind::Leaf => self.prefix(id).length() + self.value(id).length(),
+            Kind::Extension => self.prefix(id).length() + self.reference_length(self.word(id, 2)),
+            Kind::Branch => {
+                let children = *self.children(id);
+                let length = |child| if child == NONE { 1 } else { self.reference_length(child) };
+                1 + children.into_iter().map(length).sum::<usize>()
             }
-            Node::Branch(children) => {
-                let children = *children;
-                let mut payload = 1;
-                for child in children.iter() {
-                    payload += if *child == NONE { 1 } else { self.reference_length(*child) };
-                }
-                payload
-            }
-            Node::Null | Node::Digest(_) => unreachable!("the node has no payload"),
+            Kind::Null | Kind::Digest => unreachable!("the node has no payload"),
         }
     }
 
     /// Writes the RLP of the leaf, extension or branch `id`, whose payload is
-    /// `payload` bytes and whose children have their references cached.
+    /// `payload` bytes and whose children are settled.
     fn write_node<S: NodeSink>(&self, id: NodeId, payload: usize, out: &mut S) {
         put_header(alloy_rlp::EMPTY_LIST_CODE, payload, out);
-        match &self.nodes[id as usize] {
-            Node::Leaf(prefix, value) => {
-                put_string(prefix, out);
-                put_string(value, out);
+        match self.nodes[id as usize].kind {
+            Kind::Leaf => {
+                put_string(self.prefix(id), out);
+                put_string(self.value(id), out);
             }
-            Node::Extension(prefix, child) => {
-                put_string(prefix, out);
-                self.write_children(core::slice::from_ref(child), out);
+            Kind::Extension => {
+                put_string(self.prefix(id), out);
+                self.write_children(&[self.word(id, 2)], out);
             }
-            Node::Branch(children) => {
-                self.write_children(children, out);
-                out.put(&[alloy_rlp::EMPTY_STRING_CODE]);
+            Kind::Branch => {
+                self.write_children(self.children(id), out);
+                out.put(&[EMPTY_STRING_CODE]);
             }
-            Node::Null | Node::Digest(_) => unreachable!("the node has no payload"),
+            Kind::Null | Kind::Digest => unreachable!("the node has no payload"),
         }
+    }
+
+    /// The stream offset of the digest that references a child, if it is the
+    /// one the witness has.
+    #[inline]
+    fn witness_digest(&self, child: NodeId) -> Option<usize> {
+        if child == NONE {
+            return None;
+        }
+        if child & DIGEST_BIT != 0 {
+            return Some((child & !DIGEST_BIT) as usize);
+        }
+        let node = &self.nodes[child as usize];
+        (node.reference == Reference::Witness && node.len >= 32).then_some(node.home as usize)
     }
 
     /// Writes the RLP references of `children`, absent ones as empty strings.
     ///
-    /// A digest slot points at its 32 bytes in the witness stream, where the
-    /// byte before them is the string prefix `0xa0`.  The slots a branch read
-    /// from the witness keeps are next to each other there, with the `0x80`
-    /// of an absent child between them, so a run of such children is one
-    /// copy out of the stream.  Every byte taken from the stream this way is
-    /// compared or is a digest the slot points at: the prefix bytes and the
-    /// `0x80`s are checked here.
+    /// The byte before a digest in the stream is the string prefix `0xa0`: a
+    /// digest slot and a `home` are only ever made from such an item.  The
+    /// children that a branch read from the witness keeps are next to each
+    /// other there, with the `0x80` of an absent child between them, so a run
+    /// of such children is one copy out of the stream.
     fn write_children<S: NodeSink>(&self, children: &[NodeId], out: &mut S) {
         let stream = &self.stream[..];
         let mut i = 0;
@@ -812,27 +956,17 @@ impl ArenaTrie {
             let child = children[i];
             i += 1;
             if child == NONE {
-                out.put(&[alloy_rlp::EMPTY_STRING_CODE]);
-            } else if Self::is_digest(child) {
-                let digest = (child & !DIGEST_BIT) as usize;
-                if digest == 0 || stream[digest - 1] != DIGEST_STRING_CODE {
-                    out.put(&[DIGEST_STRING_CODE]);
-                    out.put(&stream[digest..digest + 32]);
-                    continue;
-                }
+                out.put(&[EMPTY_STRING_CODE]);
+            } else if let Some(digest) = self.witness_digest(child) {
                 let start = digest - 1;
                 let mut end = digest + 32;
                 while i < children.len() {
-                    let next = children[i];
-                    if next == NONE {
-                        if stream.get(end) != Some(&alloy_rlp::EMPTY_STRING_CODE) {
+                    if children[i] == NONE {
+                        if stream.get(end) != Some(&EMPTY_STRING_CODE) {
                             break;
                         }
                         end += 1;
-                    } else if Self::is_digest(next)
-                        && (next & !DIGEST_BIT) as usize == end + 1
-                        && stream[end] == DIGEST_STRING_CODE
-                    {
+                    } else if self.witness_digest(children[i]) == Some(end + 1) {
                         end += 33;
                     } else {
                         break;
@@ -841,12 +975,17 @@ impl ArenaTrie {
                 }
                 out.put(&stream[start..end]);
             } else {
-                match self.refs[child as usize].as_ref().expect("the reference is cached") {
-                    Ref::Bytes(b) => out.put(b),
-                    Ref::Digest(d) => {
-                        out.put(&[DIGEST_STRING_CODE]);
-                        out.put(&d.0);
+                let node = &self.nodes[child as usize];
+                match node.reference {
+                    Reference::Witness => {
+                        out.put(&stream[node.rlp as usize..][..node.len as usize])
                     }
+                    Reference::Digest => {
+                        out.put(&[DIGEST_STRING_CODE]);
+                        out.put(computed(node));
+                    }
+                    Reference::Inline => out.put(&computed(node)[..node.inline as usize]),
+                    Reference::Stale => unreachable!("the child is settled"),
                 }
             }
         }
@@ -854,231 +993,303 @@ impl ArenaTrie {
 
     // -- writes --------------------------------------------------------------
 
+    /// Puts bytes on the heap: their offset and length.
+    #[inline]
+    fn store(&mut self, bytes: &[u8]) -> [u32; 2] {
+        let off = self.heap.len() as u32;
+        self.heap.extend_from_slice(bytes);
+        [HEAP_BIT | off, bytes.len() as u32]
+    }
+
+    /// Puts the compact encoding of the nibbles of `key` from `depth` on, the
+    /// path of a leaf, on the heap.
+    fn store_tail(&mut self, key: &[u8], depth: usize) -> [u32; 2] {
+        let off = self.heap.len();
+        if depth % 2 == 0 {
+            self.heap.push(0x20);
+        } else {
+            self.heap.push(0x30 | key[depth / 2] & 0xf);
+        }
+        self.heap.extend_from_slice(&key[depth.div_ceil(2)..]);
+        [HEAP_BIT | off as u32, (self.heap.len() - off) as u32]
+    }
+
+    /// Makes `id` the empty node.
+    fn set_null(&mut self, id: NodeId) {
+        let node = &mut self.nodes[id as usize];
+        node.kind = Kind::Null;
+        node.reference = Reference::Stale;
+        node.rlp = NO_RLP;
+    }
+
+    /// A new leaf, extension or branch.
+    #[inline]
+    fn node<const N: usize>(&mut self, kind: Kind, body: [u32; N]) -> NodeId {
+        let id = self.push(kind, Reference::Stale, NO_HOME, NO_RLP, 0);
+        self.set_body(id, kind, body);
+        id
+    }
+
+    /// A new leaf for the path `nibs`.
+    fn leaf(&mut self, nibs: &[u8], value: [u32; 2]) -> NodeId {
+        let path = self.store(&to_encoded_path(nibs, true));
+        self.node(Kind::Leaf, [path[0], path[1], value[0], value[1]])
+    }
+
     /// Insert or update `key`; `true` if the trie changed.
     pub fn insert(&mut self, key: &[u8], value: Vec<u8>) -> Result<bool, Error> {
         assert!(!value.is_empty(), "value must not be empty");
-        let (nibs, n) = nibbles(key);
-        self.insert_internal(self.root, &nibs[..n], value.into())
+        let value = self.store(&value);
+        self.insert_stored(key, value)
     }
 
     /// Insert or update `key` with the RLP encoding of `value`.
     pub fn insert_rlp(&mut self, key: &[u8], value: impl Encodable) -> Result<bool, Error> {
-        let (nibs, n) = nibbles(key);
-        self.insert_internal(self.root, &nibs[..n], value.to_rlp().into())
+        let off = self.heap.len();
+        value.encode(&mut self.heap);
+        let len = self.heap.len() - off;
+        self.insert_stored(key, [HEAP_BIT | off as u32, len as u32])
     }
 
-    #[inline]
-    fn leaf(&mut self, nibs: &[u8], value: Bytes) -> NodeId {
-        self.push(Node::Leaf(to_encoded_path(nibs, true).into(), value), None)
-    }
-
-    fn insert_internal(
-        &mut self,
-        id: NodeId,
-        key_nibs: &[u8],
-        value: Bytes,
-    ) -> Result<bool, Error> {
-        if Self::is_digest(id) {
-            return Err(Error::NodeNotResolved(self.digest_at(id)));
-        }
-        let changed = match &mut self.nodes[id as usize] {
-            Node::Null => {
-                self.nodes[id as usize] = Node::Leaf(to_encoded_path(key_nibs, true).into(), value);
-                true
+    fn insert_stored(&mut self, key: &[u8], value: [u32; 2]) -> Result<bool, Error> {
+        let nibbles = 2 * key.len();
+        self.path.clear();
+        let (mut id, mut depth) = (self.root, 0);
+        loop {
+            if Self::is_digest(id) {
+                return Err(Error::NodeNotResolved(self.digest_at(id)));
             }
-            Node::Branch(children) => {
-                let Some((i, tail)) = key_nibs.split_first() else {
-                    return Err(Error::ValueInBranch);
-                };
-                let child = children[*i as usize];
-                if child != NONE {
-                    if !self.insert_internal(child, tail, value)? {
-                        return Ok(false);
-                    }
-                } else {
-                    let (i, tail) = (*i as usize, tail.to_vec());
-                    let leaf = self.leaf(&tail, value);
-                    if let Node::Branch(children) = &mut self.nodes[id as usize] {
-                        children[i] = leaf;
-                    }
+            match self.nodes[id as usize].kind {
+                Kind::Null => {
+                    let path = self.store_tail(key, depth);
+                    self.set_body(id, Kind::Leaf, [path[0], path[1], value[0], value[1]]);
+                    break;
                 }
-                true
-            }
-            Node::Leaf(prefix, old_value) => {
-                let self_nibs = prefix_nibs(prefix);
-                let common_len = lcp(&self_nibs, key_nibs);
-                if common_len == self_nibs.len() && common_len == key_nibs.len() {
-                    if *old_value == value {
-                        return Ok(false);
+                Kind::Branch => {
+                    if depth == nibbles {
+                        return Err(Error::ValueInBranch);
                     }
-                    *old_value = value;
-                } else if common_len == self_nibs.len() || common_len == key_nibs.len() {
-                    return Err(Error::ValueInBranch);
-                } else {
-                    let old_value = mem::take(old_value);
-                    let split = common_len + 1;
-                    let mut children = [NONE; 16];
-                    children[self_nibs[common_len] as usize] =
-                        self.leaf(&self_nibs[split..], old_value);
-                    children[key_nibs[common_len] as usize] = self.leaf(&key_nibs[split..], value);
-                    self.replace_with_branch(id, &self_nibs[..common_len], children);
+                    let i = nibble(key, depth);
+                    let child = self.children(id)[i];
+                    depth += 1;
+                    if child == NONE {
+                        let path = self.store_tail(key, depth);
+                        let leaf = self.node(Kind::Leaf, [path[0], path[1], value[0], value[1]]);
+                        self.set_child(id, i, leaf);
+                        self.nodes[id as usize].rlp = NO_RLP;
+                        break;
+                    }
+                    self.path.push(id);
+                    id = child;
                 }
-                true
-            }
-            Node::Extension(prefix, existing_child) => {
-                let existing_child = *existing_child;
-                let self_nibs = prefix_nibs(prefix);
-                let common_len = lcp(&self_nibs, key_nibs);
-                if common_len == self_nibs.len() {
-                    if !self.insert_internal(existing_child, &key_nibs[common_len..], value)? {
-                        return Ok(false);
+                Kind::Leaf => {
+                    if match_prefix(self.prefix(id), key, depth) == Some(nibbles) {
+                        if self.value(id) == self.bytes(value[0], value[1]) {
+                            return Ok(false);
+                        }
+                        self.set_child(id, 2, value[0]);
+                        self.set_child(id, 3, value[1]);
+                        break;
                     }
-                } else if common_len == key_nibs.len() {
-                    return Err(Error::ValueInBranch);
-                } else {
-                    let split = common_len + 1;
+                    let own = prefix_nibs(self.prefix(id));
+                    let new = key_nibs(key, depth);
+                    let common = lcp(&own, &new);
+                    if common == own.len() || common == new.len() {
+                        return Err(Error::ValueInBranch);
+                    }
+                    let old_value = [self.word(id, 2), self.word(id, 3)];
                     let mut children = [NONE; 16];
-                    children[self_nibs[common_len] as usize] = if split < self_nibs.len() {
-                        self.push(
-                            Node::Extension(
-                                to_encoded_path(&self_nibs[split..], false).into(),
-                                existing_child,
-                            ),
-                            None,
-                        )
+                    children[own[common] as usize] = self.leaf(&own[common + 1..], old_value);
+                    children[new[common] as usize] = self.leaf(&new[common + 1..], value);
+                    self.replace_with_branch(id, &own[..common], children);
+                    break;
+                }
+                Kind::Extension => {
+                    if let Some(next) = match_prefix(self.prefix(id), key, depth) {
+                        self.path.push(id);
+                        depth = next;
+                        id = self.word(id, 2);
+                        continue;
+                    }
+                    let own = prefix_nibs(self.prefix(id));
+                    let new = key_nibs(key, depth);
+                    let common = lcp(&own, &new);
+                    if common == new.len() {
+                        return Err(Error::ValueInBranch);
+                    }
+                    let child = self.word(id, 2);
+                    let mut children = [NONE; 16];
+                    children[own[common] as usize] = if common + 1 < own.len() {
+                        let path = self.store(&to_encoded_path(&own[common + 1..], false));
+                        self.node(Kind::Extension, [path[0], path[1], child])
                     } else {
-                        existing_child
+                        child
                     };
-                    children[key_nibs[common_len] as usize] = self.leaf(&key_nibs[split..], value);
-                    self.replace_with_branch(id, &self_nibs[..common_len], children);
+                    children[new[common] as usize] = self.leaf(&new[common + 1..], value);
+                    self.replace_with_branch(id, &own[..common], children);
+                    break;
                 }
-                true
+                Kind::Digest => return Err(Error::NodeNotResolved(self.root_hash)),
             }
-            Node::Digest(digest) => return Err(Error::NodeNotResolved(*digest)),
-        };
-        if changed {
-            self.refs[id as usize] = None;
         }
-        Ok(changed)
+        self.nodes[id as usize].reference = Reference::Stale;
+        for id in &self.path {
+            self.nodes[*id as usize].reference = Reference::Stale;
+        }
+        Ok(true)
     }
 
     /// Node `id` becomes `branch`, under an extension for `prefix_nibs` when
     /// that is non-empty.
     fn replace_with_branch(&mut self, id: NodeId, prefix_nibs: &[u8], children: [NodeId; 16]) {
         if prefix_nibs.is_empty() {
-            self.nodes[id as usize] = Node::Branch(children);
+            self.set_body(id, Kind::Branch, children);
         } else {
-            let branch = self.push(Node::Branch(children), None);
-            self.nodes[id as usize] =
-                Node::Extension(to_encoded_path(prefix_nibs, false).into(), branch);
+            let branch = self.node(Kind::Branch, children);
+            let path = self.store(&to_encoded_path(prefix_nibs, false));
+            self.set_body(id, Kind::Extension, [path[0], path[1], branch]);
         }
+        self.nodes[id as usize].rlp = NO_RLP;
     }
 
     /// Delete `key`; `true` if it was present.
     pub fn delete(&mut self, key: &[u8]) -> Result<bool, Error> {
-        let (nibs, n) = nibbles(key);
-        self.delete_internal(self.root, &nibs[..n])
+        self.delete_below(self.root, key, 0)
     }
 
-    /// Deletes `key_nibs` below the node `id`.
+    /// Deletes the nibbles of `key` from `depth` on below the node `id`.
     ///
     /// A branch left with one child collapses into it: a leaf or an extension
     /// takes the branch's nibble into its path, a branch goes under an
     /// extension for that nibble.  A child the witness does not resolve could
     /// be either, so the branch then stays as it is and is listed in
     /// `unsettled`.  The child of a branch is never empty, and an unresolved
-    /// one is a digest slot, not a node.
-    fn delete_internal(&mut self, id: NodeId, key_nibs: &[u8]) -> Result<bool, Error> {
+    /// one is a digest slot, not a node.  An extension points to a branch or a
+    /// digest: it merges with a leaf or an extension that its child became.
+    fn delete_below(&mut self, id: NodeId, key: &[u8], depth: usize) -> Result<bool, Error> {
         if Self::is_digest(id) {
             return Err(Error::NodeNotResolved(self.digest_at(id)));
         }
-        match &self.nodes[id as usize] {
-            Node::Null => return Ok(false),
-            Node::Branch(children) => {
-                let Some((i, tail)) = key_nibs.split_first() else {
+        match self.nodes[id as usize].kind {
+            Kind::Null => return Ok(false),
+            Kind::Branch => {
+                if depth == 2 * key.len() {
                     return Err(Error::ValueInBranch);
+                }
+                let i = nibble(key, depth);
+                let child = self.children(id)[i];
+                if child == NONE || !self.delete_below(child, key, depth + 1)? {
+                    return Ok(false);
+                }
+                if self.nodes[child as usize].kind == Kind::Null {
+                    self.set_child(id, i, NONE);
+                    self.nodes[id as usize].rlp = NO_RLP;
+                }
+                self.collapse_branch(id);
+            }
+            Kind::Leaf => {
+                if match_prefix(self.prefix(id), key, depth) != Some(2 * key.len()) {
+                    return Ok(false);
+                }
+                self.set_null(id);
+            }
+            Kind::Extension => {
+                let Some(next) = match_prefix(self.prefix(id), key, depth) else {
+                    return Ok(false);
                 };
-                let child = children[*i as usize];
-                if child == NONE || !self.delete_internal(child, tail)? {
+                let child = self.word(id, 2);
+                if !self.delete_below(child, key, next)? {
                     return Ok(false);
                 }
-                let i = *i as usize;
-                if matches!(self.nodes[child as usize], Node::Null) {
-                    if let Node::Branch(children) = &mut self.nodes[id as usize] {
-                        children[i] = NONE;
+                match self.nodes[child as usize].kind {
+                    Kind::Null => self.set_null(id),
+                    Kind::Leaf | Kind::Extension => {
+                        let own = prefix_nibs(self.prefix(id));
+                        self.merge_child(id, &own, child);
                     }
-                }
-                let Node::Branch(children) = &self.nodes[id as usize] else { unreachable!() };
-                let mut remaining = children.iter().enumerate().filter(|(_, c)| **c != NONE);
-                // there is always at least one child left
-                let (index, orphan) = remaining.next().map(|(i, c)| (i, *c)).unwrap();
-                if remaining.next().is_none() {
-                    // one child left: the branch collapses into it
-                    if Self::is_digest(orphan) {
-                        self.unsettled.push(id);
-                    } else {
-                        let new = match mem::replace(&mut self.nodes[orphan as usize], Node::Null) {
-                            Node::Leaf(prefix, value) => {
-                                let mut nibs = vec![index as u8];
-                                nibs.extend(prefix_nibs(&prefix));
-                                Node::Leaf(to_encoded_path(&nibs, true).into(), value)
-                            }
-                            Node::Extension(prefix, child) => {
-                                let mut nibs = vec![index as u8];
-                                nibs.extend(prefix_nibs(&prefix));
-                                Node::Extension(to_encoded_path(&nibs, false).into(), child)
-                            }
-                            node @ Node::Branch(_) => {
-                                // the orphan keeps its slot; the branch becomes an extension to it
-                                self.nodes[orphan as usize] = node;
-                                Node::Extension(
-                                    to_encoded_path(&[index as u8], false).into(),
-                                    orphan,
-                                )
-                            }
-                            Node::Null | Node::Digest(_) => unreachable!(),
-                        };
-                        self.nodes[id as usize] = new;
-                    }
+                    Kind::Branch | Kind::Digest => {}
                 }
             }
-            Node::Leaf(prefix, _) => {
-                if strip_prefix_nibs(key_nibs, prefix) != Some(&[][..]) {
-                    return Ok(false);
-                }
-                self.nodes[id as usize] = Node::Null;
-            }
-            Node::Extension(prefix, child) => {
-                let child = *child;
-                let mut self_nibs = prefix_nibs(prefix);
-                let Some(tail) = strip_prefix_nibs(key_nibs, prefix) else { return Ok(false) };
-                if !self.delete_internal(child, tail)? {
-                    return Ok(false);
-                }
-                // an extension points to a branch or digest; re-establish that
-                let new = match mem::replace(&mut self.nodes[child as usize], Node::Null) {
-                    Node::Null => Some(Node::Null),
-                    Node::Leaf(prefix, value) => {
-                        self_nibs.extend(prefix_nibs(&prefix));
-                        Some(Node::Leaf(to_encoded_path(&self_nibs, true).into(), value))
-                    }
-                    Node::Extension(prefix, grandchild) => {
-                        self_nibs.extend(prefix_nibs(&prefix));
-                        Some(Node::Extension(to_encoded_path(&self_nibs, false).into(), grandchild))
-                    }
-                    node @ (Node::Branch(_) | Node::Digest(_)) => {
-                        self.nodes[child as usize] = node;
-                        None
-                    }
-                };
-                if let Some(new) = new {
-                    self.nodes[id as usize] = new;
-                }
-            }
-            Node::Digest(digest) => return Err(Error::NodeNotResolved(*digest)),
+            Kind::Digest => return Err(Error::NodeNotResolved(self.root_hash)),
         }
-        self.refs[id as usize] = None;
+        self.nodes[id as usize].reference = Reference::Stale;
         Ok(true)
+    }
+
+    /// Collapses the branch `id` if it has one child.
+    fn collapse_branch(&mut self, id: NodeId) {
+        let mut remaining =
+            self.children(id).iter().enumerate().filter(|(_, child)| **child != NONE);
+        let (index, orphan) =
+            remaining.next().map(|(i, child)| (i as u8, *child)).expect("a branch has a child");
+        if remaining.next().is_some() {
+            return;
+        }
+        if Self::is_digest(orphan) {
+            self.unsettled.push(id);
+            return;
+        }
+        match self.nodes[orphan as usize].kind {
+            Kind::Leaf | Kind::Extension => self.merge_child(id, &[index], orphan),
+            Kind::Branch => {
+                let path = self.store(&to_encoded_path(&[index], false));
+                self.set_body(id, Kind::Extension, [path[0], path[1], orphan]);
+                self.nodes[id as usize].rlp = NO_RLP;
+            }
+            Kind::Null | Kind::Digest => unreachable!("the child of a branch"),
+        }
+    }
+
+    /// Node `id` becomes its child `child`, a leaf or an extension, with `nibs`
+    /// before the child's path.
+    fn merge_child(&mut self, id: NodeId, nibs: &[u8], child: NodeId) {
+        let kind = self.nodes[child as usize].kind;
+        let mut path = nibs.to_vec();
+        path.extend(prefix_nibs(self.prefix(child)));
+        let path = self.store(&to_encoded_path(&path, kind == Kind::Leaf));
+        let target = self.word(child, 2);
+        if kind == Kind::Leaf {
+            let len = self.word(child, 3);
+            self.set_body(id, kind, [path[0], path[1], target, len]);
+        } else {
+            self.set_body(id, kind, [path[0], path[1], target]);
+        }
+        self.nodes[id as usize].rlp = NO_RLP;
+        self.set_null(child);
+    }
+}
+
+/// The bytes that [`ArenaTrie::settle`] computed for a node whose reference is
+/// a digest or in line.
+#[inline]
+fn computed(node: &Node) -> &[u8; 32] {
+    debug_assert!(matches!(node.reference, Reference::Digest | Reference::Inline));
+    unsafe { node.computed.assume_init_ref() }
+}
+
+/// Keccak-256 of `node`, of at most [`FULL_BRANCH`] bytes, with each digest of
+/// `changes` in place of the 32 bytes at its offset.
+fn keccak_patched<'a>(
+    node: &[u8],
+    changes: impl Iterator<Item = (usize, &'a [u8; 32])>,
+) -> [u8; 32] {
+    #[cfg(target_os = "zkvm")]
+    {
+        use zkm_lib::keccak256::{Keccak256Patch, Keccak256Writer};
+        let mut words = [MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(FULL_BRANCH)];
+        let mut patch = Keccak256Patch::new(node, &mut words);
+        for (at, digest) in changes {
+            patch.set(at, digest);
+        }
+        patch.finalize()
+    }
+    #[cfg(not(target_os = "zkvm"))]
+    {
+        let mut node = node.to_vec();
+        for (at, digest) in changes {
+            node[at..at + 32].copy_from_slice(digest);
+        }
+        keccak(&node)
     }
 }
 
@@ -1094,42 +1305,42 @@ fn eq32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     acc == 0
 }
 
-/// The nibbles of `key` in a stack buffer, and how many: keys are 32-byte
-/// hashes, so the buffer needs no allocation.
-///
-/// # Panics
-/// Panics if `key` is longer than 64 bytes.
+/// The nibble `i` of `key`, the high one of a byte first.
 #[inline]
-fn nibbles(key: &[u8]) -> ([u8; 128], usize) {
-    assert!(key.len() <= 64, "key too long");
-    let mut out = [0u8; 128];
-    for (i, b) in key.iter().enumerate() {
-        out[2 * i] = b >> 4;
-        out[2 * i + 1] = b & 0xf;
-    }
-    (out, 2 * key.len())
+fn nibble(key: &[u8], i: usize) -> usize {
+    (key[i / 2] >> (4 * (!i & 1))) as usize & 0xf
 }
 
-/// `key_nibs` with a compact-encoded `prefix` stripped off the front, without
-/// materialising the prefix's nibbles.
-fn strip_prefix_nibs<'a>(key_nibs: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+/// The nibbles of `key` from `depth` on.
+fn key_nibs(key: &[u8], depth: usize) -> Vec<u8> {
+    (depth..2 * key.len()).map(|i| nibble(key, i) as u8).collect()
+}
+
+/// The depth after the nibbles of the compact-encoded `prefix`, if `key` has
+/// them from `depth` on.
+#[inline]
+fn match_prefix(prefix: &[u8], key: &[u8], depth: usize) -> Option<usize> {
     let (first, tail) = prefix.split_first()?;
-    let mut rest = key_nibs;
+    let mut depth = depth;
+    let end = depth + (first >> 4 & 1) as usize + 2 * tail.len();
+    if end > 2 * key.len() {
+        return None;
+    }
     if first & 0x10 != 0 {
-        let (k, r) = rest.split_first()?;
-        if *k != first & 0xf {
+        if nibble(key, depth) != (first & 0xf) as usize {
             return None;
         }
-        rest = r;
+        depth += 1;
     }
-    for byte in tail {
-        let (k, r) = rest.split_first_chunk::<2>()?;
-        if k[0] != byte >> 4 || k[1] != byte & 0xf {
-            return None;
-        }
-        rest = r;
-    }
-    Some(rest)
+    let same = if depth % 2 == 0 {
+        key[depth / 2..][..tail.len()] == *tail
+    } else {
+        tail.iter().enumerate().all(|(i, byte)| {
+            nibble(key, depth + 2 * i) == (byte >> 4) as usize &&
+                nibble(key, depth + 2 * i + 1) == (byte & 0xf) as usize
+        })
+    };
+    same.then_some(end)
 }
 
 // ---------------------------------------------------------------------------
@@ -1425,7 +1636,6 @@ mod tests {
             }
         }
         assert!(resolved > 0 && unresolved > 0, "{resolved} {unresolved}");
-        // mutations on resolved paths still agree
         for i in 0..600u64 {
             let k = key(i);
             if arena.get(k.as_slice()).is_ok() {
@@ -1636,14 +1846,79 @@ mod tests {
     fn tampered_node_is_rejected() {
         let oracle = oracle_trie(50, 3);
         let mut stream = witness_stream(&oracle).to_vec();
-        // flip a byte inside the first node's payload
-        let last = stream.len() - 1;
-        stream[last] ^= 1;
+        stream[ENTRY_HEAD + 20] ^= 1;
         assert!(matches!(
             ArenaTrie::from_stream(oracle.hash(), Bytes::from(stream.clone())),
             Err(Error::WitnessNodeMismatch(_))
         ));
         assert!(ArenaTrie::from_stream(B256::ZERO, witness_stream(&oracle)).is_err());
+    }
+
+    /// The trie of a single node `rlp` with the mask `resolved`, its root the hash of `rlp`,
+    /// followed by the streams of other nodes.
+    fn single(rlp: &[u8], resolved: u32, after: &[u8]) -> Result<ArenaTrie, Error> {
+        let mut stream = (rlp.len() as u32 | resolved << 16).to_le_bytes().to_vec();
+        stream.extend_from_slice(rlp);
+        stream.resize(stream.len().next_multiple_of(4), 0);
+        stream.extend_from_slice(after);
+        ArenaTrie::from_stream(keccak(rlp).into(), stream.into())
+    }
+
+    /// A branch from its sixteen child items and its value item.
+    fn branch(children: &[Vec<u8>], value: &[u8]) -> Vec<u8> {
+        let mut out = vec![];
+        let payload: Vec<u8> = children.iter().flatten().copied().chain(value.to_vec()).collect();
+        put_header(alloy_rlp::EMPTY_LIST_CODE, payload.len(), &mut out);
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// Nodes whose hash is the root but that are not in the one form a trie has, and streams
+    /// whose entries do not fit the nodes, are refused.
+    #[test]
+    fn nodes_of_another_form_are_refused() {
+        let absent = vec![0x80u8];
+        let mut digest = vec![0xa0u8];
+        digest.extend_from_slice(&[7; 32]);
+        let mut children = vec![absent.clone(); 16];
+        children[3] = digest.clone();
+        children[9] = digest.clone();
+        let good = branch(&children, &[0x80]);
+        assert!(single(&good, 0, &[]).is_ok());
+
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert!(single(&trailing, 0, &[]).is_err(), "a byte after the list");
+        assert!(single(&branch(&children, &[0x05]), 0, &[]).is_err(), "a value in a branch");
+        assert!(single(&branch(&children[..15], &[0x80]), 0, &[]).is_err(), "fifteen children");
+        let mut more = children.clone();
+        more.push(absent.clone());
+        assert!(single(&branch(&more, &[0x80]), 0, &[]).is_err(), "seventeen children");
+        let mut long_header = vec![0xf9, 0, good.len() as u8 - 2];
+        long_header.extend_from_slice(&good[2..]);
+        assert!(single(&long_header, 0, &[]).is_err(), "a list header with a leading zero");
+        let mut short_digest = children.clone();
+        short_digest[5] = vec![0x82, 1, 2];
+        assert!(single(&branch(&short_digest, &[0x80]), 0, &[]).is_err(), "a child of two bytes");
+
+        assert!(single(&good, 0, &[0; 4]).is_err(), "an entry that no node references");
+        assert!(single(&good, 1 << 3, &[]).is_err(), "a child entry that is missing");
+        assert!(single(&good, 1 << 4, &[]).is_err(), "an entry for an absent child");
+        assert!(single(&good[..good.len() - 1], 0, &[]).is_err(), "a list past its end");
+
+        let leaf = |path: &[u8], value: &[u8]| {
+            let mut out = vec![];
+            put_header(alloy_rlp::EMPTY_LIST_CODE, path.len() + value.len(), &mut out);
+            out.extend_from_slice(path);
+            out.extend_from_slice(value);
+            out
+        };
+        assert!(single(&leaf(&[0x35], &[0x07]), 0, &[]).is_ok());
+        assert!(single(&leaf(&[0x81, 0x35], &[0x07]), 0, &[]).is_err(), "a byte with a header");
+        assert!(single(&leaf(&[0x35], &[0xc1, 0x07]), 0, &[]).is_err(), "a list for a value");
+        assert!(single(&leaf(&[0x80], &[0x07]), 0, &[]).is_err(), "an empty path");
+        assert!(single(&leaf(&[0x15], &[0x80]), 0, &[]).is_err(), "an extension to nothing");
+        assert!(single(&leaf(&[0x15], &digest), 0, &[]).is_ok());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The senders of a block's transactions, checked together.
 //!
 //! The usual recovery takes every signature on its own: `Q = r⁻¹·(s·R − z·G)`, a two-point
-//! scalar multiplication per transaction. Here the public keys `Qᵢ` come in as hints, a second
+//! scalar multiplication per transaction. Here the public keys `Qᵢ` come in as hints, the last
 //! buffer of the input that the host computes ([`crate::sender_hints`]), and the guest checks
 //! all of them at once. With `w = s⁻¹ mod n`, a key is
 //! the recovered one exactly when
@@ -151,6 +151,7 @@ fn reduce(k: &Words) -> Words {
 }
 
 /// `⌊k·g / 2³⁸⁴⌉`.
+#[inline(always)]
 fn mul_shift_384(k: &Words, g: &Words) -> Words {
     let mut t = [0u32; 16];
     for i in 0..8 {
