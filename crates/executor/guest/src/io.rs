@@ -150,6 +150,13 @@ impl RawCode {
     /// The analyzed bytecode: its jump table derived here, the padding
     /// checked to be zeros.
     ///
+    /// In the zkVM the table finds each destination the first time a jump
+    /// takes it (`JumpTable::new_lazy`) and scans the code, by [`jump_table`],
+    /// only when a destination cannot be told from the bytes before it or
+    /// there are too many; it answers every jump as the scanned table does.
+    /// The table writes the bits it finds: the guest runs on one thread, so
+    /// no two queries of it run at once.
+    ///
     /// # Panics
     /// Panics if the padding is missing or not zero.
     pub fn analyze(&self) -> Bytecode {
@@ -159,7 +166,14 @@ impl RawCode {
         if code.starts_with(&EIP7702_MAGIC_BYTES) {
             return Bytecode::new_raw(self.0.slice(..len));
         }
-        let jump_table = JumpTable::from_bytes(jump_table(&self.0, len).into(), len);
+        #[cfg(target_os = "zkvm")]
+        let jump_table = unsafe { JumpTable::new_lazy(self.0.clone(), len, jump_table) };
+        #[cfg(not(target_os = "zkvm"))]
+        let jump_table = {
+            let mut bits = vec![0; len.div_ceil(8)];
+            jump_table(&self.0, len, &mut bits);
+            JumpTable::from_bytes(bits.into(), len)
+        };
         Bytecode::LegacyAnalyzed(LegacyAnalyzedBytecode::new(self.0.clone(), len, jump_table))
     }
 }
@@ -185,33 +199,32 @@ extern "C" {
     fn reth_jumpdest_scan(code: *const u8, len: usize, table: *mut u8);
 }
 
-/// The `JUMPDEST` bitmap of the first `len` bytes of `padded`, bit `i & 7` of
-/// byte `i >> 3` set when byte `i` starts an instruction and is `0x5b`.
+/// Writes the `JUMPDEST` bitmap of the first `len` bytes of `padded` into the
+/// zeroed `table`, bit `i & 7` of byte `i >> 3` set when byte `i` starts an
+/// instruction and is `0x5b`.
 ///
 /// `padded` holds the code's [`RawCode::PADDING`] zero bytes past `len`; the
 /// walk in the zkVM stops at the first of them it reaches.  It is 4 1/3
-/// cycles per opcode against nine compiled (~3 M opcodes walked per mainnet
-/// block).
+/// cycles per opcode against nine compiled.
 ///
-/// The two asserts and the zeroed table are what the assembly walk requires:
-/// `padded[len..len + 33]` zero and `⌈len/8⌉` zeroed table bytes.
+/// The asserts are what the assembly walk requires: `padded[len..len + 33]`
+/// zero and `⌈len/8⌉` table bytes.
 ///
 /// # Panics
-/// Panics if the padding is missing or not zero.
-fn jump_table(padded: &[u8], len: usize) -> Vec<u8> {
-    assert!(len + RawCode::PADDING <= padded.len());
+/// Panics if the padding is missing or not zero or the table is of another
+/// length.
+fn jump_table(padded: &[u8], len: usize, table: &mut [u8]) {
+    assert!(len + RawCode::PADDING <= padded.len() && table.len() == len.div_ceil(8));
     assert!(
         padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0),
         "code padding is not zero"
     );
-    let mut table = vec![0u8; len.div_ceil(8)];
     #[cfg(target_os = "zkvm")]
     unsafe {
         reth_jumpdest_scan(padded.as_ptr(), len, table.as_mut_ptr())
     };
     #[cfg(not(target_os = "zkvm"))]
-    jump_table_walk(padded, len, &mut table);
-    table
+    jump_table_walk(padded, len, table);
 }
 
 /// The walk of [`jump_table`] in Rust.
