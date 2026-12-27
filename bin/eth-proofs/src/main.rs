@@ -338,7 +338,9 @@ async fn main() -> eyre::Result<()> {
                                 return Ok(None);
                             }
                             if let Some(bytes) = state.input(number)? {
-                                return Ok(Some(bincode::deserialize(&bytes)?));
+                                if let Some(input) = decode_saved_input(number, &bytes) {
+                                    return Ok(Some(input));
+                                }
                             }
                         }
                         let input = consecutive::retry(
@@ -494,6 +496,50 @@ fn latest_selected_block(head: u64, interval: u64, residue: u64) -> Option<u64> 
     let distance =
         if remainder >= residue { remainder - residue } else { interval - (residue - remainder) };
     head.checked_sub(distance)
+}
+
+/// The input saved for a block, or `None` for bytes that do not decode.
+///
+/// A client with another layout of the input may have saved them. The block is then prepared
+/// again and its file replaced, where an error here would end the run at every restart.
+fn decode_saved_input<T: serde::de::DeserializeOwned>(number: u64, bytes: &[u8]) -> Option<T> {
+    match bincode::deserialize(bytes) {
+        Ok(input) => Some(input),
+        Err(err) => {
+            warn!(number, %err, "saved input does not decode; preparing the block again");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod saved_input_tests {
+    use super::decode_saved_input;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize)]
+    struct Before {
+        number: u64,
+        witness: Vec<u8>,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct After {
+        number: u64,
+        witness: Vec<u8>,
+        recovery_hints: Vec<u8>,
+    }
+
+    /// An input saved before a field was added at its end is prepared again, not an error.
+    #[test]
+    fn an_input_saved_in_an_earlier_layout_is_prepared_again() {
+        let saved = bincode::serialize(&Before { number: 7, witness: vec![1, 2, 3] }).unwrap();
+        assert_eq!(decode_saved_input::<After>(7, &saved), None);
+
+        let current = After { number: 7, witness: vec![1, 2, 3], recovery_hints: vec![9] };
+        let saved = bincode::serialize(&current).unwrap();
+        assert_eq!(decode_saved_input::<After>(7, &saved), Some(current));
+    }
 }
 
 #[cfg(test)]
