@@ -16,7 +16,7 @@ fn main() {
         rustflags: GUEST_CODEGEN.map(String::from).to_vec(),
         ..Default::default()
     };
-    check_guest_lock("../guest");
-    build_program_with_args("../guest", args.clone());
-    check_guest_image(&guest_elf("../guest", &args));
+    check_guest_lock("../../crates");
+    build_program_with_args("../../crates/guest", args.clone());
+    check_guest_image(&guest_elf("../../crates/guest", &args));
 }

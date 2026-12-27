@@ -16,7 +16,7 @@ include!("../guest_image.rs");
 
 fn main() {
     println!("cargo:rerun-if-env-changed=ETH_PROOFS_BUILD_ELF");
-    check_guest_lock("../guest");
+    check_guest_lock("../../crates");
     if let Ok(path) = std::env::var("ETH_PROOFS_BUILD_ELF") {
         let path = std::fs::canonicalize(path).expect("ETH_PROOFS_BUILD_ELF must exist");
         println!("cargo:rerun-if-changed={}", path.display());
@@ -28,7 +28,7 @@ fn main() {
             rustflags: GUEST_CODEGEN.map(String::from).to_vec(),
             ..Default::default()
         };
-        build_program_with_args("../guest", args.clone());
-        check_guest_image(&guest_elf("../guest", &args));
+        build_program_with_args("../../crates/guest", args.clone());
+        check_guest_image(&guest_elf("../../crates/guest", &args));
     }
 }

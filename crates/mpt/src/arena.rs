@@ -69,7 +69,7 @@ pub struct StorageWitness {
 /// input buffer cost ~7 M cycles.  Off the zkVM the bytes are copied.
 ///
 /// SAFETY of the lifetime it extends: the guest leaks its input buffer
-/// (bin/guest/src/main.rs), so every slice of it lives as long as the program.
+/// (crates/guest/src/main.rs), so every slice of it lives as long as the program.
 pub fn input_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bytes, D::Error> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
