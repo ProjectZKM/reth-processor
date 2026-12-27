@@ -278,9 +278,6 @@ impl FlexibleExecutionWitnessHeader {
     }
 }
 
-const SYSTEM_ADDRESS: Address =
-    alloy_primitives::address!("0xfffffffffffffffffffffffffffffffffffffffe");
-
 #[derive(Debug)]
 enum AccountReadError {
     Trie(mpt::Error),
@@ -434,10 +431,6 @@ impl<P: Provider<N> + Clone, N: Network> DatabaseRef for ExecutionWitnessRpcDb<P
     type Error = ProviderError;
 
     fn basic_ref(&self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        if address == SYSTEM_ADDRESS {
-            return Ok(Some(AccountInfo::default()))
-        }
-
         let hash = keccak256(address);
         let account = {
             let state = self.state.read().map_err(|_| poisoned_provider_error())?;
@@ -572,6 +565,35 @@ mod tests {
     use alloy_rlp::Decodable;
 
     use super::*;
+
+    /// `0xff..fe`, the caller of the system calls, is read from the trie like any account, and
+    /// where the witness leaves its path out the proof is asked for: with a provider that has
+    /// no answer the read is an error, never an empty account.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_system_address_is_read_from_the_trie() {
+        let system = Address::from_slice(&{
+            let mut bytes = [0xff; 20];
+            bytes[19] = 0xfe;
+            bytes
+        });
+        let mut state = EthereumState::default();
+        let account = TrieAccount { balance: U256::from(42), ..Default::default() };
+        state.state_trie.insert_rlp(keccak256(system).as_slice(), account).unwrap();
+        let root = state.state_root();
+        let unresolved = EthereumState::from_proofs(root, &Default::default()).unwrap();
+
+        let db = |state| ExecutionWitnessRpcDb::<_, alloy_provider::network::Ethereum> {
+            provider: alloy_provider::ProviderBuilder::new()
+                .connect_mocked_client(alloy_provider::mock::Asserter::new()),
+            state_block_number: 1,
+            state: Arc::new(RwLock::new(state)),
+            codes: Default::default(),
+            ancestor_headers: Default::default(),
+            phantom: PhantomData,
+        };
+        assert_eq!(db(state).basic_ref(system).unwrap().unwrap().balance, U256::from(42));
+        db(unresolved).basic_ref(system).unwrap_err();
+    }
 
     #[test]
     fn execution_witness_accepts_rpc_header_objects_and_null_keys() {

@@ -34,160 +34,39 @@ pub fn bn254_g1_mul(point: &[u8], scalar: &[u8]) -> Result<[u8; 64], PrecompileE
     Ok(bn254::encode(bn254::mul(p, scalar)))
 }
 
-/// bn254 G1 in affine coordinates over the zkVM's curve precompiles, which
-/// add two distinct finite points and double a finite point; infinity and
-/// the equal-`x` cases are decided here.  A point is `x || y` as 32-bit
-/// little-endian words, the layout the precompiles read.
+/// bn254 G1 over the zkVM's point calls.
 #[cfg(target_os = "zkvm")]
 mod bn254 {
     use revm::precompile::PrecompileError;
-    use zkm_lib::{syscall_bn254_add, syscall_bn254_double, syscall_uint256_mulmod};
 
-    type Words = [u32; 8];
-    pub type Point = [u32; 16];
+    use crate::curve::{self, words, Bn254};
 
-    /// The base field modulus `p`, little-endian words.
-    const P: Words = [
-        0xd87cfd47, 0x3c208c16, 0x6871ca8d, 0x97816a91, 0x8181585d, 0xb85045b6, 0xe131a029,
-        0x30644e72,
-    ];
-    /// The group order `n`, little-endian words.
-    const N: Words = [
-        0xf0000001, 0x43e1f593, 0x79b97091, 0x2833e848, 0x8181585d, 0xb85045b6, 0xe131a029,
-        0x30644e72,
-    ];
-    const ONE: Words = [1, 0, 0, 0, 0, 0, 0, 0];
-    const THREE: Words = [3, 0, 0, 0, 0, 0, 0, 0];
+    pub type Point = curve::Point<Bn254, 8, 16>;
 
-    fn words(be: &[u8]) -> Words {
-        let mut w = [0u32; 8];
-        for (i, word) in w.iter_mut().enumerate() {
-            *word = u32::from_be_bytes(be[28 - 4 * i..32 - 4 * i].try_into().expect("4 bytes"));
-        }
-        w
+    pub fn point(be: &[u8]) -> Result<Point, PrecompileError> {
+        Point::decode(
+            &be[..32],
+            &be[32..64],
+            PrecompileError::Bn254FieldPointNotAMember,
+            PrecompileError::Bn254AffineGFailedToCreate,
+        )
     }
 
-    fn bytes(w: &Words, be: &mut [u8]) {
-        for (i, word) in w.iter().enumerate() {
-            be[28 - 4 * i..32 - 4 * i].copy_from_slice(&word.to_be_bytes());
-        }
-    }
-
-    fn lt(a: &Words, b: &Words) -> bool {
-        for i in (0..8).rev() {
-            if a[i] != b[i] {
-                return a[i] < b[i];
-            }
-        }
-        false
-    }
-
-    /// `(a · b) mod m` through the 256-bit multiplier, which reads `b` and
-    /// `m` as one 16-word block.
-    fn mul_mod(a: &Words, b: &Words, m: &Words) -> Words {
-        let mut x = *a;
-        let mut bm = [0u32; 16];
-        bm[..8].copy_from_slice(b);
-        bm[8..].copy_from_slice(m);
-        unsafe { syscall_uint256_mulmod(&mut x, bm.as_ptr().cast()) };
-        x
-    }
-
-    /// `(a + b) mod p` for `a, b < p`.
-    fn add_mod_p(a: &Words, b: &Words) -> Words {
-        let mut r = [0u32; 8];
-        let mut carry = 0u64;
-        for i in 0..8 {
-            let s = a[i] as u64 + b[i] as u64 + carry;
-            r[i] = s as u32;
-            carry = s >> 32;
-        }
-        if carry != 0 || !lt(&r, &P) {
-            let mut borrow = 0i64;
-            for i in 0..8 {
-                let d = r[i] as i64 - P[i] as i64 - borrow;
-                r[i] = d as u32;
-                borrow = (d < 0) as i64;
-            }
-        }
-        r
-    }
-
-    /// A point from its 64-byte big-endian `x || y` encoding, `None` for
-    /// `(0, 0)`; the coordinates must be canonical and on `y² = x³ + 3`.
-    pub fn point(be: &[u8]) -> Result<Option<Point>, PrecompileError> {
-        let x = words(&be[..32]);
-        let y = words(&be[32..64]);
-        if !lt(&x, &P) || !lt(&y, &P) {
-            return Err(PrecompileError::Bn254FieldPointNotAMember);
-        }
-        if x == [0; 8] && y == [0; 8] {
-            return Ok(None);
-        }
-        let lhs = mul_mod(&y, &y, &P);
-        let rhs = add_mod_p(&mul_mod(&mul_mod(&x, &x, &P), &x, &P), &THREE);
-        if lhs != rhs {
-            return Err(PrecompileError::Bn254AffineGFailedToCreate);
-        }
-        let mut p = [0u32; 16];
-        p[..8].copy_from_slice(&x);
-        p[8..].copy_from_slice(&y);
-        Ok(Some(p))
-    }
-
-    pub fn encode(p: Option<Point>) -> [u8; 64] {
+    pub fn encode(p: Point) -> [u8; 64] {
         let mut out = [0u8; 64];
-        if let Some(p) = p {
-            bytes(p[..8].try_into().expect("8 words"), &mut out[..32]);
-            bytes(p[8..].try_into().expect("8 words"), &mut out[32..]);
-        }
+        p.encode(&mut out);
         out
     }
 
-    fn double(mut p: Point) -> Point {
-        unsafe { syscall_bn254_double(&mut p) };
-        p
+    pub fn add(mut a: Point, b: Point) -> Point {
+        a.add(&b);
+        a
     }
 
-    /// `a + b`: equal points are doubled, opposite points (equal `x`) cancel.
-    pub fn add(a: Option<Point>, b: Option<Point>) -> Option<Point> {
-        match (a, b) {
-            (None, b) => b,
-            (a, None) => a,
-            (Some(mut a), Some(b)) => {
-                if a[..8] == b[..8] {
-                    if a[8..] == b[8..] {
-                        Some(double(a))
-                    } else {
-                        None
-                    }
-                } else {
-                    unsafe { syscall_bn254_add(&mut a, &b) };
-                    Some(a)
-                }
-            }
-        }
-    }
-
-    /// `k · p` by double-and-add.  `k` is reduced modulo `n` first, so no
-    /// partial sum `k' · p` with `k' ≤ k / 2 < n - 1` equals `-p`, the one
-    /// case the addition cannot take; the partial sum `p` itself is only
-    /// ever doubled.
-    pub fn mul(p: Option<Point>, k: &[u8]) -> Option<Point> {
-        let p = p?;
-        let k = mul_mod(&words(k), &ONE, &N);
-        let mut acc: Option<Point> = None;
-        for i in (0..8).rev() {
-            for j in (0..32).rev() {
-                if let Some(a) = acc {
-                    acc = Some(double(a));
-                }
-                if (k[i] >> j) & 1 == 1 {
-                    acc = add(acc, Some(p));
-                }
-            }
-        }
-        acc
+    pub fn mul(p: Point, k: &[u8]) -> Point {
+        let mut scalar = [0u32; 8];
+        words(k, &mut scalar);
+        Point::sum_of_products(&[(p, scalar)])
     }
 }
 
@@ -264,10 +143,20 @@ fn g1(x: &[u8; FP], y: &[u8; FP], subgroup: bool) -> Result<G1Affine, Precompile
     if !bool::from(p.is_on_curve()) {
         return Err(PrecompileError::Bls12381G1NotOnCurve);
     }
-    if subgroup && !bool::from(p.is_torsion_free()) {
+    if subgroup && !g1_in_subgroup(&p) {
         return Err(PrecompileError::Bls12381G1NotInSubgroup);
     }
     Ok(p)
+}
+
+#[cfg(target_os = "zkvm")]
+fn g1_in_subgroup(p: &G1Affine) -> bool {
+    bls12_381_g1::in_subgroup(p)
+}
+
+#[cfg(not(target_os = "zkvm"))]
+fn g1_in_subgroup(p: &G1Affine) -> bool {
+    p.is_torsion_free().into()
 }
 
 /// A G2 point from its EIP-2537 coordinates `(x0, x1, y0, y1)`.  The
@@ -333,6 +222,100 @@ fn scalar(bytes: &[u8; 32]) -> Scalar {
 pub type G1Point = ([u8; FP], [u8; FP]);
 pub type G2Point = ([u8; FP], [u8; FP], [u8; FP], [u8; FP]);
 
+#[cfg(target_os = "zkvm")]
+pub use bls12_381_g1::{bls12_381_g1_add, bls12_381_g1_msm};
+
+/// BLS12-381 G1 over the zkVM's point calls.
+#[cfg(target_os = "zkvm")]
+mod bls12_381_g1 {
+    use revm::precompile::PrecompileError;
+
+    use bls12_381::{G1Affine, Scalar};
+
+    use super::{G1Point, FP};
+    use crate::curve::{words, Bls12381, Point};
+
+    /// A finite point of the library, its coordinates as the calls take them.
+    fn from_library(p: &G1Affine) -> Point<Bls12381, 12, 24> {
+        if bool::from(p.is_identity()) {
+            return Point::IDENTITY;
+        }
+        let bytes = p.to_uncompressed();
+        let mut xy = [0; 24];
+        words(&bytes[..FP], &mut xy[..12]);
+        words(&bytes[FP..], &mut xy[12..]);
+        Point::from(&xy)
+    }
+
+    /// Whether a finite point of the curve is in G1.
+    pub fn in_subgroup(p: &G1Affine) -> bool {
+        Bls12381::in_subgroup(&from_library(p).xy)
+    }
+
+    /// `s·a + t·b + c`.
+    pub fn linear_combination(
+        a: &G1Affine,
+        s: &Scalar,
+        b: &G1Affine,
+        t: &Scalar,
+        c: &G1Affine,
+    ) -> G1Affine {
+        let scalar = |k: &Scalar| {
+            let mut out = [0u32; 8];
+            for (word, bytes) in out.iter_mut().zip(k.to_bytes().chunks_exact(4)) {
+                *word = u32::from_le_bytes(bytes.try_into().expect("4 bytes"));
+            }
+            out
+        };
+        let terms = [(from_library(a), scalar(s)), (from_library(b), scalar(t))];
+        let mut sum = Point::sum_of_products(&terms);
+        sum.add(&from_library(c));
+        if sum.infinity {
+            return G1Affine::identity();
+        }
+        G1Affine::from_uncompressed_unchecked(&encode(&sum)).expect("canonical coordinates")
+    }
+
+    fn point(p: &G1Point) -> Result<Point<Bls12381, 12, 24>, PrecompileError> {
+        Point::decode(
+            &p.0,
+            &p.1,
+            PrecompileError::NonCanonicalFp,
+            PrecompileError::Bls12381G1NotOnCurve,
+        )
+    }
+
+    fn encode(p: &Point<Bls12381, 12, 24>) -> [u8; 2 * FP] {
+        let mut out = [0; 2 * FP];
+        p.encode(&mut out);
+        out
+    }
+
+    pub fn bls12_381_g1_add(a: G1Point, b: G1Point) -> Result<[u8; 2 * FP], PrecompileError> {
+        let mut sum = point(&a)?;
+        sum.add(&point(&b)?);
+        Ok(encode(&sum))
+    }
+
+    pub fn bls12_381_g1_msm(
+        pairs: &mut dyn Iterator<Item = Result<(G1Point, [u8; 32]), PrecompileError>>,
+    ) -> Result<[u8; 2 * FP], PrecompileError> {
+        let mut terms = Vec::new();
+        for pair in pairs {
+            let (p, k) = pair?;
+            let p = point(&p)?;
+            if !p.infinity && !Bls12381::in_subgroup(&p.xy) {
+                return Err(PrecompileError::Bls12381G1NotInSubgroup);
+            }
+            let mut scalar = [0u32; 8];
+            words(&k, &mut scalar);
+            terms.push((p, scalar));
+        }
+        Ok(encode(&Point::sum_of_products(&terms)))
+    }
+}
+
+#[cfg(not(target_os = "zkvm"))]
 pub fn bls12_381_g1_add(a: G1Point, b: G1Point) -> Result<[u8; 2 * FP], PrecompileError> {
     let a = g1(&a.0, &a.1, false)?;
     let b = g1(&b.0, &b.1, false)?;
@@ -345,6 +328,7 @@ pub fn bls12_381_g2_add(a: G2Point, b: G2Point) -> Result<[u8; 4 * FP], Precompi
     Ok(encode_g2(&G2Affine::from(G2Projective::from(a) + b)))
 }
 
+#[cfg(not(target_os = "zkvm"))]
 pub fn bls12_381_g1_msm(
     pairs: &mut dyn Iterator<Item = Result<(G1Point, [u8; 32]), PrecompileError>>,
 ) -> Result<[u8; 2 * FP], PrecompileError> {
@@ -487,8 +471,7 @@ impl KzgVerifier {
         let proof = safe_g1_affine_from_bytes(&Bytes48(*proof)).map_err(other)?;
 
         let minus_g1 = -G1Affine::generator();
-        let a =
-            G1Affine::from(linear_combination(&minus_g1, &y, &proof, &z).add_mixed(&commitment));
+        let a = linear_combination(&minus_g1, &y, &proof, &z, &commitment);
         let minus_proof = -proof;
         let mut terms: Vec<(&G1Affine, &G2Prepared)> = Vec::with_capacity(2);
         if !bool::from(a.is_identity()) {
@@ -504,10 +487,20 @@ impl KzgVerifier {
     }
 }
 
-/// `s·a + t·b` by one double-and-add over both scalars (Straus), with
+#[cfg(target_os = "zkvm")]
+use bls12_381_g1::linear_combination;
+
+/// `s·a + t·b + c` by one double-and-add over both scalars (Straus), with
 /// `a + b` precomputed; nothing here is secret, so the walk is not
 /// constant-time.
-fn linear_combination(a: &G1Affine, s: &Scalar, b: &G1Affine, t: &Scalar) -> G1Projective {
+#[cfg(not(target_os = "zkvm"))]
+fn linear_combination(
+    a: &G1Affine,
+    s: &Scalar,
+    b: &G1Affine,
+    t: &Scalar,
+    c: &G1Affine,
+) -> G1Affine {
     let ab = G1Affine::from(G1Projective::from(*a).add_mixed(b));
     let s = s.to_bytes();
     let t = t.to_bytes();
@@ -527,7 +520,7 @@ fn linear_combination(a: &G1Affine, s: &Scalar, b: &G1Affine, t: &Scalar) -> G1P
         }
         started |= sb | tb;
     }
-    acc
+    G1Affine::from(acc.add_mixed(c))
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,8 @@
-//! The senders of a block's transactions, checked together.
+//! The senders of a block's transactions, checked together, and the `ecrecover` calls the
+//! transactions make, checked together at the end.
 //!
 //! The usual recovery takes every signature on its own: `Q = r⁻¹·(s·R − z·G)`, a two-point
-//! scalar multiplication per transaction. Here the public keys `Qᵢ` come in as hints, a second
+//! scalar multiplication per transaction. Here the public keys `Qᵢ` come in as hints, the last
 //! buffer of the input that the host computes ([`crate::sender_hints`]), and the guest checks
 //! all of them at once. With `w = s⁻¹ mod n`, a key is
 //! the recovered one exactly when
@@ -27,6 +28,14 @@
 //! the identity go through the usual recovery, so the result, error or address, is always the
 //! one it gives, whatever the hints are. A block with transactions needs the hint buffer in
 //! the input: the guest reads it, and reading past the end of the input halts the program.
+//!
+//! The same hints and the same check serve the `ecrecover` precompile ([`ecrecover`]).  A call
+//! is answered from its hint at once and the equations of all the calls are checked together
+//! when the block has run ([`check_recoveries`]), in reverted frames too: every call that was
+//! answered so is in the batch.  The guest halts if the check fails, so it never commits to a
+//! block that ran with a wrong answer.
+
+use std::cell::RefCell;
 
 use alloy_primitives::{Address, Signature, B256, U256};
 use zkm_lib::{
@@ -151,6 +160,7 @@ fn reduce(k: &Words) -> Words {
 }
 
 /// `⌊k·g / 2³⁸⁴⌉`.
+#[inline(always)]
 fn mul_shift_384(k: &Words, g: &Words) -> Words {
     let mut t = [0u32; 16];
     for i in 0..8 {
@@ -370,14 +380,55 @@ struct Candidate {
     odd: bool,
 }
 
-/// The signature as the fast path takes it, if `1 ≤ r < n` and `1 ≤ s ≤ ⌊n / 2⌋`.
-fn candidate(signature: &Signature, hash: &B256) -> Option<Candidate> {
-    let r = words_u256(&signature.r());
-    let s = words_u256(&signature.s());
-    if is_zero(&r) || !lt(&r, &ORDER) || is_zero(&s) || lt(&HALF_ORDER, &s) {
-        return None;
+impl Candidate {
+    /// The signature `(r, s)` with y-parity `odd` over `hash`, if `1 ≤ r < n` and `1 ≤ s < n`.
+    fn new(r: Words, s: Words, odd: bool, hash: &B256) -> Option<Self> {
+        if is_zero(&r) || !lt(&r, &ORDER) || is_zero(&s) || !lt(&s, &ORDER) {
+            return None;
+        }
+        Some(Self { r, s, z: reduce(&words_be(&hash.0)), odd })
     }
-    Some(Candidate { r, s, z: reduce(&words_be(&hash.0)), odd: signature.v() })
+
+    /// The signature of a transaction, whose `s` is at most `⌊n / 2⌋`.
+    fn of_transaction(signature: &Signature, hash: &B256) -> Option<Self> {
+        let s = words_u256(&signature.s());
+        if lt(&HALF_ORDER, &s) {
+            return None;
+        }
+        Self::new(words_u256(&signature.r()), s, signature.v(), hash)
+    }
+}
+
+/// A signature with its hint, one equation of the batch.
+struct Equation {
+    signature: Candidate,
+    qx: Words,
+    qy: Words,
+    ry: Words,
+    w: Words,
+}
+
+impl Equation {
+    /// The equation of a signature and its hint, if the hint passes the checks it can be put
+    /// to alone: `Q` and `R` canonical and on the curve, the parity of `R`, `s·w = 1`.
+    fn new(signature: Candidate, hint: &[u32]) -> Option<Self> {
+        if hint[0] != 1 {
+            return None;
+        }
+        let words = |at: usize| -> Words { hint[at..at + 8].try_into().expect("8 words") };
+        let (qx, qy, ry, w) = (words(1), words(9), words(17), words(25));
+        let sound = on_curve(&qx, &qy) &&
+            on_curve(&signature.r, &ry) &&
+            (ry[0] & 1 == 1) == signature.odd &&
+            lt(&w, &ORDER) &&
+            eq(&mulmod(&signature.s, &w, &ORDER), &ONE);
+        sound.then_some(Self { signature, qx, qy, ry, w })
+    }
+
+    /// The address of the key.
+    fn address(&self) -> Address {
+        address_of(&self.qx, &self.qy)
+    }
 }
 
 /// The address of the key `(x, y)`.
@@ -390,65 +441,27 @@ fn address_of(x: &Words, y: &Words) -> Address {
     Address::from_slice(&keccak256(&bytes)[12..])
 }
 
-/// The next buffer of the input as words, if it holds a hint per signature.
-fn read_hints(signatures: usize) -> Option<Vec<u32>> {
-    let bytes = zkm_lib::io::read_vec();
-    if bytes.len() != signatures * HINT_WORDS * 4 {
-        return None;
+/// Whether every equation holds: the weighted sum over all of them is the identity.
+fn all_hold(equations: &[Equation]) -> bool {
+    if equations.is_empty() {
+        return true;
     }
-    Some(bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
-}
-
-/// The sender of each `(signature, message hash)`, where the batch check vouches for it; `None`
-/// where the usual recovery has to decide.
-pub(crate) fn recover(signatures: &[(&Signature, B256)]) -> Vec<Option<Address>> {
-    let mut out = vec![None; signatures.len()];
-    if signatures.is_empty() {
-        return out;
+    let mut transcript: Vec<u32> = Vec::with_capacity(equations.len() * 41);
+    for Equation { signature, qx, qy, .. } in equations {
+        transcript.extend_from_slice(&signature.z);
+        transcript.extend_from_slice(&signature.r);
+        transcript.extend_from_slice(&signature.s);
+        transcript.push(signature.odd as u32);
+        transcript.extend_from_slice(qx);
+        transcript.extend_from_slice(qy);
     }
-
-    let Some(hints) = read_hints(signatures.len()) else { return out };
-
-    let mut taken = Vec::with_capacity(signatures.len());
-    let mut transcript: Vec<u32> = Vec::with_capacity(signatures.len() * 41);
-    for (i, ((signature, hash), hint)) in
-        signatures.iter().zip(hints.chunks_exact(HINT_WORDS)).enumerate()
-    {
-        if hint[0] != 1 {
-            continue;
-        }
-        let Some(c) = candidate(signature, hash) else { continue };
-        let qx: Words = hint[1..9].try_into().expect("8 words");
-        let qy: Words = hint[9..17].try_into().expect("8 words");
-        let ry: Words = hint[17..25].try_into().expect("8 words");
-        let w: Words = hint[25..33].try_into().expect("8 words");
-        if !on_curve(&qx, &qy) ||
-            !on_curve(&c.r, &ry) ||
-            (ry[0] & 1 == 1) != c.odd ||
-            !lt(&w, &ORDER) ||
-            !eq(&mulmod(&c.s, &w, &ORDER), &ONE)
-        {
-            continue;
-        }
-        transcript.extend_from_slice(&c.z);
-        transcript.extend_from_slice(&c.r);
-        transcript.extend_from_slice(&c.s);
-        transcript.push(c.odd as u32);
-        transcript.extend_from_slice(&qx);
-        transcript.extend_from_slice(&qy);
-        taken.push((i, c, qx, qy, ry, w));
-    }
-    if taken.is_empty() {
-        return out;
-    }
-
     let transcript: Vec<u8> = transcript.iter().flat_map(|w| w.to_le_bytes()).collect();
     let seed = keccak256(&transcript);
-    let mut points = Vec::with_capacity(3 * taken.len() + 2);
-    let mut scalars = Vec::with_capacity(3 * taken.len() + 2);
+    let mut points = Vec::with_capacity(3 * equations.len() + 2);
+    let mut scalars = Vec::with_capacity(3 * equations.len() + 2);
     let mut g_scalar = [0u32; 8];
     let mut weights = [0u32; 8];
-    for (j, (_, c, qx, qy, ry, w)) in taken.iter().enumerate() {
+    for (j, Equation { signature, qx, qy, ry, w }) in equations.iter().enumerate() {
         if j % 2 == 0 {
             let mut block = [0u8; 36];
             block[..32].copy_from_slice(&seed);
@@ -458,11 +471,11 @@ pub(crate) fn recover(signatures: &[(&Signature, B256)]) -> Vec<Option<Address>>
         let mut a = [0u32; 8];
         a[..4].copy_from_slice(&weights[4 * (j % 2)..4 * (j % 2) + 4]);
 
-        let u1 = mulmod(&c.z, w, &ORDER);
-        let u2 = mulmod(&c.r, w, &ORDER);
+        let u1 = mulmod(&signature.z, w, &ORDER);
+        let u2 = mulmod(&signature.r, w, &ORDER);
         g_scalar = add_mod(&g_scalar, &reduce(&mulmod(&u1, &a, &ORDER)), &ORDER);
 
-        points.push(Point::affine(&c.r, ry));
+        points.push(Point::affine(&signature.r, ry));
         scalars.push(a);
 
         let q = Point::affine(qx, qy);
@@ -479,10 +492,93 @@ pub(crate) fn recover(signatures: &[(&Signature, B256)]) -> Vec<Option<Address>>
     points.push(g.map(true, !n2));
     scalars.push(k2);
 
-    if msm_is_identity(&points, &scalars) {
-        for (i, _, qx, qy, _, _) in &taken {
-            out[*i] = Some(address_of(qx, qy));
+    msm_is_identity(&points, &scalars)
+}
+
+/// The hints of the block's `ecrecover` calls and the calls answered from them so far.
+#[derive(Default)]
+struct Recoveries {
+    hints: Vec<u32>,
+    next: usize,
+    answered: Vec<Equation>,
+}
+
+thread_local! {
+    static RECOVERIES: RefCell<Recoveries> = RefCell::default();
+}
+
+/// Reads the hint buffer: the words of `signatures` hints for the senders, and the rest, the
+/// hints of the `ecrecover` calls, which are kept for [`ecrecover`].
+fn read_hints(signatures: usize) -> Option<Vec<u32>> {
+    let bytes = zkm_lib::io::read_vec();
+    let mut words: Vec<u32> =
+        bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    if words.len() < signatures * HINT_WORDS {
+        return None;
+    }
+    let recoveries = words.split_off(signatures * HINT_WORDS);
+    RECOVERIES.with_borrow_mut(|state| state.hints = recoveries);
+    Some(words)
+}
+
+/// The sender of each `(signature, message hash)`, where the batch check vouches for it; `None`
+/// where the usual recovery has to decide.
+pub(crate) fn recover(signatures: &[(&Signature, B256)]) -> Vec<Option<Address>> {
+    let mut out = vec![None; signatures.len()];
+    if signatures.is_empty() {
+        return out;
+    }
+
+    let Some(hints) = read_hints(signatures.len()) else { return out };
+
+    let mut taken = Vec::with_capacity(signatures.len());
+    let mut equations = Vec::with_capacity(signatures.len());
+    for (i, ((signature, hash), hint)) in
+        signatures.iter().zip(hints.chunks_exact(HINT_WORDS)).enumerate()
+    {
+        let equation =
+            Candidate::of_transaction(signature, hash).and_then(|c| Equation::new(c, hint));
+        if let Some(equation) = equation {
+            taken.push(i);
+            equations.push(equation);
+        }
+    }
+    if all_hold(&equations) {
+        for (i, equation) in taken.iter().zip(&equations) {
+            out[*i] = Some(equation.address());
         }
     }
     out
+}
+
+/// The address that the `ecrecover` precompile gives for `(r, s) = signature`, the y-parity
+/// `odd` and the message hash `hash`, from the hint of this call, or `None` where the usual
+/// recovery has to decide: there is no hint, or it says that the signature does not recover,
+/// or it fails a check of its own.
+///
+/// The answer is an assumption until [`check_recoveries`] has run.  The hints are in the order
+/// of the calls: one for another call has the `y` of another `R`, and fails the check of its own.
+pub(crate) fn ecrecover(signature: &[u8; 64], odd: bool, hash: &[u8; 32]) -> Option<Address> {
+    RECOVERIES.with_borrow_mut(|state| {
+        let hint = state.hints.get(state.next..state.next + HINT_WORDS)?;
+        state.next += HINT_WORDS;
+        let half = |at: usize| words_be(signature[at..at + 32].try_into().expect("32 bytes"));
+        let signature = Candidate::new(half(0), half(32), odd, &B256::from(*hash))?;
+        let equation = Equation::new(signature, hint)?;
+        let address = equation.address();
+        state.answered.push(equation);
+        Some(address)
+    })
+}
+
+/// Checks all the answers of [`ecrecover`] together.  It has to run after the block's last
+/// transaction and before anything that depends on the block is committed.
+///
+/// # Panics
+/// Panics if one of them is wrong.  The transactions have run with it, so there is nothing to
+/// fall back to, and the guest must not go on: only a host that writes wrong hints for its own
+/// proof gets here.
+pub(crate) fn check_recoveries() {
+    let answered = RECOVERIES.take().answered;
+    assert!(all_hold(&answered), "a wrong hint for an ecrecover call");
 }

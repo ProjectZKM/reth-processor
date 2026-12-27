@@ -10,23 +10,25 @@ use reth_evm::{
 };
 use reth_evm_ethereum::EthEvmConfig;
 use reth_execution_types::ExecutionOutcome;
-use reth_primitives_traits::Block;
+use reth_primitives_traits::{Block, NodePrimitives, RecoveredBlock, SealedHeader};
 use revm::{database::WrapDatabaseRef, install_crypto};
 use revm_primitives::Address;
 
+#[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
+use crate::tracking::OpCodesTrackingBlockExecutor;
 use crate::{
     custom::{CustomCrypto, CustomEvmFactory},
     error::ClientError,
     hashed_keys::MemoKeyHasher,
     into_primitives::FromInput,
     io::{ClientExecutorInput, TrieDB, WitnessInput},
-    tracking::OpCodesTrackingBlockExecutor,
     BlockValidator,
 };
 
 pub const DESERIALZE_INPUTS: &str = "deserialize inputs";
 pub const INIT_WITNESS_DB: &str = "initialize witness db";
 pub const RECOVER_SENDERS: &str = "recover senders";
+pub const VALIDATE_BLOCK: &str = "validate block";
 pub const BLOCK_EXECUTION: &str = "block execution";
 pub const VALIDATE_EXECUTION: &str = "validate block post-execution";
 pub const ACCRUE_LOG_BLOOM: &str = "accrue logs bloom";
@@ -76,8 +78,12 @@ where
             .map_err(|_| ClientError::SignatureRecoveryFailed)
         })?;
 
+        profile_report!(VALIDATE_BLOCK, { self.validate(&block, &sealed_headers) })?;
+
         let execution_output =
             profile_report!(BLOCK_EXECUTION, { block_executor.execute(&block) })?;
+        #[cfg(target_os = "zkvm")]
+        profile_report!(RECOVER_SENDERS, { crate::senders::check_recoveries() });
 
         // Validate the block post execution.
         let checked_bloom = profile_report!(VALIDATE_EXECUTION, {
@@ -155,6 +161,31 @@ where
 
         Ok((header, parent_state_root))
     }
+
+    /// Checks everything the block hash commits to that the execution does not: the header by
+    /// itself, the body against it, and the header against its parent.
+    ///
+    /// The execution binds the state root, the receipts root, the bloom, the gas used and the
+    /// requests hash. It takes the transactions, the withdrawals and the block's environment
+    /// from the input as they are, so without these checks the hash could be that of a header
+    /// with, say, the withdrawals root of one list and the state after another.
+    ///
+    /// `sealed_headers` are those that [`WitnessInput::witness_db`] linked by their hashes,
+    /// the block's own last. The one before it is the parent: its hash is the block's
+    /// `parent_hash` and its state root is that of the witness. The parent and the headers
+    /// before it are not validated further, they are the claim of the proofs of their blocks.
+    fn validate(
+        &self,
+        block: &RecoveredBlock<<C::Primitives as NodePrimitives>::Block>,
+        sealed_headers: &[SealedHeader],
+    ) -> Result<(), ClientError> {
+        C::Primitives::validate_block(block, self.chain_spec.clone())?;
+        let [.., parent, header] = sealed_headers else {
+            return Err(ClientError::InvalidWitness("no parent header".into()));
+        };
+        C::Primitives::validate_header_against_parent(header, parent, self.chain_spec.clone())?;
+        Ok(())
+    }
 }
 
 /// Ends the life of a value the block no longer needs.  In the zkVM the guest
@@ -194,8 +225,12 @@ impl OpClientExecutor {
     }
 }
 
+/// Runs the block.  The executor that prints a cycle span around every opcode is a second
+/// copy of the whole EVM: the guest has it only with the feature `opcode-tracking`, and without
+/// it runs the block the usual way, with the same result.
 enum BlockExecutor<'a, C> {
     Basic(BasicBlockExecutor<C, WrapDatabaseRef<TrieDB<'a>>>),
+    #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
     OpcodeTracking(OpCodesTrackingBlockExecutor<C, WrapDatabaseRef<TrieDB<'a>>>),
 }
 
@@ -206,11 +241,13 @@ impl<'a, C: ConfigureEvm> BlockExecutor<'a, C> {
         opcode_tracking: bool,
         _chain_id: u64,
     ) -> Self {
+        #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
         if opcode_tracking {
-            Self::OpcodeTracking(OpCodesTrackingBlockExecutor::new(strategy_factory, db))
-        } else {
-            Self::Basic(BasicBlockExecutor::new(strategy_factory, db))
+            return Self::OpcodeTracking(OpCodesTrackingBlockExecutor::new(strategy_factory, db));
         }
+        #[cfg(not(any(not(target_os = "zkvm"), feature = "opcode-tracking")))]
+        let _ = opcode_tracking;
+        Self::Basic(BasicBlockExecutor::new(strategy_factory, db))
     }
 }
 
@@ -234,6 +271,7 @@ where
     > {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.execute_one(block),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.execute_one(block)
             }
@@ -259,6 +297,7 @@ where
             BlockExecutor::Basic(basic_block_executor) => {
                 basic_block_executor.execute_one_with_state_hook(block, state_hook)
             }
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.execute_one_with_state_hook(block, state_hook)
             }
@@ -268,6 +307,7 @@ where
     fn into_state(self) -> revm::database::State<WrapDatabaseRef<TrieDB<'a>>> {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.into_state(),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.into_state()
             }
@@ -277,6 +317,7 @@ where
     fn size_hint(&self) -> usize {
         match self {
             BlockExecutor::Basic(basic_block_executor) => basic_block_executor.size_hint(),
+            #[cfg(any(not(target_os = "zkvm"), feature = "opcode-tracking"))]
             BlockExecutor::OpcodeTracking(op_codes_tracking_block_executor) => {
                 op_codes_tracking_block_executor.size_hint()
             }

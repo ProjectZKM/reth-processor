@@ -22,6 +22,18 @@ use crate::{
     hashed_keys::{hashed_address, hashed_slot},
 };
 
+/// The first buffer of the guest's input: a new seed for the hasher of its maps.
+///
+/// Whoever builds a block chooses the keys that the guest puts into its maps, and could choose
+/// them to collide if the hash were known. The seed is made for one input, of random bytes:
+/// four values of a hash under a key of the operating system.
+#[cfg(not(target_os = "zkvm"))]
+pub fn map_seed() -> Vec<u8> {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    (0..4u64).flat_map(|i| random.hash_one(i).to_le_bytes()).collect()
+}
+
 pub type EthClientExecutorInput = ClientExecutorInput<EthPrimitives>;
 
 #[cfg(feature = "optimism")]
@@ -63,9 +75,73 @@ pub struct ClientExecutorInput<P: NodePrimitives> {
     pub custom_beneficiary: Option<Address>,
     /// Whether to track the cycle count of opcodes.
     pub opcode_tracking: bool,
+    /// The hints of the block's `ecrecover` calls ([`crate::sender_hints`]), which the host
+    /// writes after those of the senders; empty in what the guest reads.
+    pub recovery_hints: Vec<u8>,
+}
+
+/// Zeros up to a multiple of four bytes from the start of `out`.
+fn pad(out: &mut Vec<u8>) {
+    out.resize(out.len().next_multiple_of(4), 0);
 }
 
 impl<P: NodePrimitives> ClientExecutorInput<P> {
+    /// The input as the guest reads it: the serialized input without its long byte strings,
+    /// and those strings, the witness streams and the bytecodes, in a buffer of their own
+    /// that [`Self::attach`] puts back.
+    ///
+    /// The strings follow each other as a word that holds the length, the bytes, and zeros up
+    /// to the next word.  The guest reads a buffer to a word-aligned address, so every trie
+    /// node and every bytecode is word-aligned there: the guest hashes all of them, and the
+    /// bytes of an aligned input go to the keccak precompile without a shift.
+    pub fn detach(&self) -> (Vec<u8>, Vec<u8>)
+    where
+        Self: Serialize,
+    {
+        let mut input = self.clone();
+        let mut streams = Vec::new();
+        for bytes in input.streams() {
+            let len = u32::try_from(bytes.len()).expect("a byte string of the input");
+            streams.extend_from_slice(&len.to_le_bytes());
+            streams.extend_from_slice(bytes);
+            pad(&mut streams);
+            *bytes = Bytes::new();
+        }
+        input.recovery_hints = Vec::new();
+        (bincode::serialize(&input).expect("the input serializes"), streams)
+    }
+
+    /// Puts back the byte strings of [`Self::detach`].
+    ///
+    /// Nothing here is trusted: a witness stream is checked against its root node by node and
+    /// a bytecode against its hash, wherever the bytes come from.
+    pub fn attach(&mut self, streams: Bytes) -> Result<(), ClientError> {
+        let invalid = || ClientError::InvalidWitness("the byte strings of the input".into());
+        let mut at = 0;
+        for bytes in self.streams() {
+            let len = streams.get(at..at + 4).ok_or_else(invalid)?;
+            let len = u32::from_le_bytes(len.try_into().expect("4 bytes")) as usize;
+            let start = at + 4;
+            if len > streams.len() - start {
+                return Err(invalid());
+            }
+            *bytes = streams.slice(start..start + len);
+            at = (start + len).next_multiple_of(4);
+        }
+        if at != streams.len() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// The byte strings of the input that have a buffer of their own, in its order.
+    fn streams(&mut self) -> impl Iterator<Item = &mut Bytes> {
+        let state = &mut self.parent_state;
+        once(&mut state.state_nodes)
+            .chain(state.storage.iter_mut().map(|storage| &mut storage.nodes))
+            .chain(self.bytecodes.iter_mut().map(|code| &mut code.0))
+    }
+
     /// Gets the immediate parent block's header.
     #[inline(always)]
     pub fn parent_header(&self) -> &Header {
@@ -138,6 +214,13 @@ impl RawCode {
     /// The analyzed bytecode: its jump table derived here, the padding
     /// checked to be zeros.
     ///
+    /// In the zkVM the table finds each destination the first time a jump
+    /// takes it (`JumpTable::new_lazy`) and scans the code, by [`jump_table`],
+    /// only when a destination cannot be told from the bytes before it or
+    /// there are too many; it answers every jump as the scanned table does.
+    /// The table writes the bits it finds: the guest runs on one thread, so
+    /// no two queries of it run at once.
+    ///
     /// # Panics
     /// Panics if the padding is missing or not zero.
     pub fn analyze(&self) -> Bytecode {
@@ -147,7 +230,14 @@ impl RawCode {
         if code.starts_with(&EIP7702_MAGIC_BYTES) {
             return Bytecode::new_raw(self.0.slice(..len));
         }
-        let jump_table = JumpTable::from_bytes(jump_table(&self.0, len).into(), len);
+        #[cfg(target_os = "zkvm")]
+        let jump_table = unsafe { JumpTable::new_lazy(self.0.clone(), len, jump_table) };
+        #[cfg(not(target_os = "zkvm"))]
+        let jump_table = {
+            let mut bits = vec![0; len.div_ceil(8)];
+            jump_table(&self.0, len, &mut bits);
+            JumpTable::from_bytes(bits.into(), len)
+        };
         Bytecode::LegacyAnalyzed(LegacyAnalyzedBytecode::new(self.0.clone(), len, jump_table))
     }
 }
@@ -173,30 +263,32 @@ extern "C" {
     fn reth_jumpdest_scan(code: *const u8, len: usize, table: *mut u8);
 }
 
-/// The `JUMPDEST` bitmap of the first `len` bytes of `padded`, bit `i & 7` of
-/// byte `i >> 3` set when byte `i` starts an instruction and is `0x5b`.
+/// Writes the `JUMPDEST` bitmap of the first `len` bytes of `padded` into the
+/// zeroed `table`, bit `i & 7` of byte `i >> 3` set when byte `i` starts an
+/// instruction and is `0x5b`.
 ///
 /// `padded` holds the code's [`RawCode::PADDING`] zero bytes past `len`; the
 /// walk in the zkVM stops at the first of them it reaches.  It is 4 1/3
-/// cycles per opcode against nine compiled (~3 M opcodes walked per mainnet
-/// block).
+/// cycles per opcode against nine compiled.
 ///
-/// The two asserts and the zeroed table are what the assembly walk requires:
-/// `padded[len..len + 33]` zero and `⌈len/8⌉` zeroed table bytes.
+/// The asserts are what the assembly walk requires: `padded[len..len + 33]`
+/// zero and `⌈len/8⌉` table bytes.
 ///
 /// # Panics
-/// Panics if the padding is missing or not zero.
-fn jump_table(padded: &[u8], len: usize) -> Vec<u8> {
-    assert!(len + RawCode::PADDING <= padded.len());
-    assert!(padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0), "code padding is not zero");
-    let mut table = vec![0u8; len.div_ceil(8)];
+/// Panics if the padding is missing or not zero or the table is of another
+/// length.
+fn jump_table(padded: &[u8], len: usize, table: &mut [u8]) {
+    assert!(len + RawCode::PADDING <= padded.len() && table.len() == len.div_ceil(8));
+    assert!(
+        padded[len..len + RawCode::PADDING].iter().all(|&b| b == 0),
+        "code padding is not zero"
+    );
     #[cfg(target_os = "zkvm")]
     unsafe {
         reth_jumpdest_scan(padded.as_ptr(), len, table.as_mut_ptr())
     };
     #[cfg(not(target_os = "zkvm"))]
-    jump_table_walk(padded, len, &mut table);
-    table
+    jump_table_walk(padded, len, table);
 }
 
 /// The walk of [`jump_table`] in Rust.
@@ -241,20 +333,19 @@ impl<'a> TrieDB<'a> {
     }
 }
 
-/// The system address used for system calls.
-const SYSTEM_ADDRESS: Address =
-    alloy_primitives::address!("0xfffffffffffffffffffffffffffffffffffffffe");
-
 impl DatabaseRef for TrieDB<'_> {
     /// The database error type.
     type Error = ProviderError;
 
     /// Get basic account information.
+    ///
+    /// Every address is looked up in the trie, `0xff..fe`, the caller of the system calls, like
+    /// any other: it is an account that transactions can pay and read, and a system call does
+    /// not load it.
+    ///
+    /// # Panics
+    /// Panics if the witness does not resolve the path of the account.
     fn basic_ref(&self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        if address == SYSTEM_ADDRESS {
-            return Ok(Some(AccountInfo::default()))
-        }
-
         let hashed_address = hashed_address(address);
         let hashed_address = hashed_address.as_slice();
 

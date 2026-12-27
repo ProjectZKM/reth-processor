@@ -5,6 +5,8 @@
 pub mod io;
 #[macro_use]
 mod utils;
+#[cfg(target_os = "zkvm")]
+mod curve;
 pub mod custom;
 pub mod error;
 pub mod executor;
@@ -18,7 +20,7 @@ pub mod tracking;
 mod into_primitives;
 pub use into_primitives::{BlockValidator, FromInput, IntoInput, IntoPrimitives};
 
-use alloy_primitives::B256;
+use alloy_primitives::{Bytes, B256};
 use executor::{EthClientExecutor, DESERIALZE_INPUTS};
 use io::EthClientExecutorInput;
 use std::sync::Arc;
@@ -29,9 +31,12 @@ use std::sync::Arc;
 /// The proof commits only the block hash, so the rules the block runs under
 /// must not come from the prover: the input's chain must be mainnet, with no
 /// beneficiary override (a Clique-only setting that redirects block rewards).
-pub fn verify_block(input: &[u8]) -> (B256, B256, B256) {
+///
+/// `input` and `streams` are the two buffers of [`io::ClientExecutorInput::detach`].
+pub fn verify_block(input: &[u8], streams: Bytes) -> (B256, B256, B256) {
     println!("cycle-tracker-report-start: {DESERIALZE_INPUTS}");
-    let input = bincode::deserialize::<EthClientExecutorInput>(input).unwrap();
+    let mut input = bincode::deserialize::<EthClientExecutorInput>(input).unwrap();
+    input.attach(streams).unwrap();
     println!("cycle-tracker-report-end: {DESERIALZE_INPUTS}");
     assert!(
         matches!(input.genesis, primitives::genesis::Genesis::Mainnet),
