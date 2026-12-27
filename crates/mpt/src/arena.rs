@@ -1275,13 +1275,13 @@ fn keccak_patched<'a>(
 ) -> [u8; 32] {
     #[cfg(target_os = "zkvm")]
     {
-        use zkm_lib::keccak256::{Keccak256Patch, Keccak256Writer};
+        use zkm_lib::keccak256::{Keccak256Rehash, Keccak256Writer};
         let mut words = [MaybeUninit::<u32>::uninit(); Keccak256Writer::words_for(FULL_BRANCH)];
-        let mut patch = Keccak256Patch::new(node, &mut words);
+        let mut rehash = Keccak256Rehash::new(node, &mut words);
         for (at, digest) in changes {
-            patch.set(at, digest);
+            rehash.set(at, digest);
         }
-        patch.finalize()
+        rehash.finalize()
     }
     #[cfg(not(target_os = "zkvm"))]
     {
