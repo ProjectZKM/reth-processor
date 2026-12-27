@@ -2951,6 +2951,7 @@ dependencies = [
  "alloy-evm",
  "alloy-network",
  "alloy-primitives",
+ "alloy-rlp",
  "alloy-rpc-types",
  "aurora-engine-modexp",
  "bincode",
