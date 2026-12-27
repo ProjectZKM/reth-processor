@@ -11,7 +11,7 @@ guest-executor = { path = "../executor/guest" }
 revm-primitives = { version = "21.0.2", default-features = false }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", rev = "81f3f534ef4571cd87f21994318d26504adb6e1c" }
+zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.2.1" }
 # zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint" }
 
 # 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips
